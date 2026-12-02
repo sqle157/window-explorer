@@ -1,6 +1,9 @@
 pub mod listing;
+pub mod search;
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // On a blocking thread: a dead network share can hold a folder read for tens
 // of seconds, and that must not stall the async runtime other commands share.
@@ -8,6 +11,27 @@ use std::path::Path;
 async fn list_dir(path: Option<String>) -> Result<listing::Listing, String> {
     tauri::async_runtime::spawn_blocking(move || {
         listing::list_dir(path.as_deref().map(Path::new)).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Counts searches, so a walk can tell when a newer one has replaced it.
+#[derive(Default)]
+struct Searches(Arc<AtomicU64>);
+
+/// Names under `path` matching `query`; see `search::search` for the rules.
+#[tauri::command]
+async fn search(
+    searches: tauri::State<'_, Searches>,
+    path: String,
+    query: String,
+) -> Result<search::Found, String> {
+    let latest = searches.0.clone();
+    let mine = latest.fetch_add(1, Ordering::SeqCst) + 1;
+    tauri::async_runtime::spawn_blocking(move || {
+        search::search(Path::new(&path), &query, 500, || latest.load(Ordering::SeqCst) != mine)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -34,7 +58,8 @@ fn open_path(path: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![list_dir, open_path])
+        .manage(Searches::default())
+        .invoke_handler(tauri::generate_handler![list_dir, open_path, search])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

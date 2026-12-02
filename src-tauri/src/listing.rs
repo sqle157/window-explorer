@@ -13,6 +13,27 @@ pub struct Entry {
     pub modified_ms: u64,
 }
 
+impl Entry {
+    pub(crate) fn read(item: &std::fs::DirEntry) -> std::io::Result<Entry> {
+        // On Windows this metadata comes with the directory read: no extra syscall.
+        let meta = item.metadata()?;
+        Ok(Entry {
+            name: item.file_name().to_string_lossy().into_owned(),
+            path: item.path().to_string_lossy().into_owned(),
+            // A junction or folder symlink reports as a link, not a folder,
+            // until it is followed.
+            is_dir: meta.is_dir()
+                || (meta.is_symlink() && std::fs::metadata(item.path()).is_ok_and(|m| m.is_dir())),
+            size: meta.len(),
+            modified_ms: meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64),
+        })
+    }
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Listing {
     pub path: String,
@@ -23,7 +44,7 @@ pub struct Listing {
 /// A typed path made absolute. A file manager has no meaningful current
 /// folder, so anything relative is refused rather than resolved against
 /// wherever the app was started; a bare `X:` means that drive's root.
-fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
     if typed.is_absolute() {
         // `absolute` resolves `..` without the `\\?\` prefix `canonicalize` adds.
         return std::path::absolute(typed);
@@ -48,23 +69,7 @@ pub fn list_dir(dir: Option<&Path>) -> std::io::Result<Listing> {
     };
     let mut entries = Vec::new();
     for item in std::fs::read_dir(&dir)? {
-        let item = item?;
-        // On Windows this metadata comes with the directory read: no extra syscall.
-        let meta = item.metadata()?;
-        entries.push(Entry {
-            name: item.file_name().to_string_lossy().into_owned(),
-            path: item.path().to_string_lossy().into_owned(),
-            // A junction or folder symlink reports as a link, not a folder,
-            // until it is followed.
-            is_dir: meta.is_dir()
-                || (meta.is_symlink() && std::fs::metadata(item.path()).is_ok_and(|m| m.is_dir())),
-            size: meta.len(),
-            modified_ms: meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as u64),
-        });
+        entries.push(Entry::read(&item?)?);
     }
     // ponytail: case-insensitive, not Explorer's natural order ("file2" before
     // "file10"). Swap the key for StrCmpLogicalW when that starts to grate.
@@ -77,12 +82,12 @@ pub fn list_dir(dir: Option<&Path>) -> std::io::Result<Listing> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
     /// A fresh, empty folder unique to one test.
-    fn temp(test: &str) -> PathBuf {
+    pub(crate) fn temp(test: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("explorer-{}-{test}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
