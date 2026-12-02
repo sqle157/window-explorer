@@ -22,13 +22,17 @@ const disk: Record<string, unknown> = {
 };
 
 let calls: [string, unknown][];
+// A path listed here answers only once its promise resolves: a slow folder.
+let slow: Record<string, Promise<void>>;
 
 beforeEach(() => {
   calls = [];
-  mockIPC((cmd, args) => {
+  slow = {};
+  mockIPC(async (cmd, args) => {
     const path = (args as { path: string | null }).path;
     calls.push([cmd, path]);
     if (cmd !== "list_dir") return;
+    await slow[path ?? HOME];
     const listing = disk[path ?? HOME];
     if (!listing) throw "The system cannot find the path specified.";
     return listing;
@@ -146,6 +150,46 @@ test("says when a folder is empty", async () => {
   await user.dblClick(await screen.findByText("Docs"));
 
   expect(await screen.findByText("This folder is empty")).toBeTruthy();
+});
+
+test("a slow folder does not replace the one opened after it", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  let release = () => {};
+  slow["C:\\Users"] = new Promise((r) => (release = r));
+
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), "C:\\Users{Enter}");
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), "C:\\{Enter}");
+  await screen.findByText("Users");
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+
+  expect(address()).toBe("C:\\");
+  expect(screen.queryByText("me")).toBeNull();
+});
+
+test("selection stops at the first entry, and Enter opens a folder", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  screen.getByLabelText("Files").focus();
+  await user.keyboard("{ArrowUp}{Enter}");
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+});
+
+test("selection stops at the last entry, and ArrowUp moves back", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  screen.getByLabelText("Files").focus();
+  await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\notes.txt`]));
+  await user.keyboard("{ArrowUp}{Enter}");
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
 });
 
 test("moves selection with the keyboard", async () => {
