@@ -10,6 +10,7 @@ use serde::Deserialize;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::sync::RwLock;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
@@ -55,7 +56,7 @@ fn refuse(stream: &mut impl Write, why: &str) -> Result<()> {
 
 /// Serves one client until it hangs up, or sends something that is not a
 /// query. Such a client gets one error reply and no further hearing.
-pub fn answer(stream: &mut (impl Read + Write), indexes: &[Index]) -> Result<()> {
+pub fn answer(stream: &mut (impl Read + Write), indexes: &[RwLock<Index>]) -> Result<()> {
     // A client that goes away, even mid-frame, is not an error here.
     let gone = |e: &Error| matches!(e.kind(), ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe);
     loop {
@@ -197,7 +198,7 @@ impl Pipe {
     }
 
     /// Waits for one client, answers it until it leaves, and hangs up.
-    pub fn serve_one(&mut self, indexes: &[Index]) -> Result<()> {
+    pub fn serve_one(&mut self, indexes: &[RwLock<Index>]) -> Result<()> {
         // SAFETY: the handle is this pipe's, open for as long as `self`; no
         // OVERLAPPED is passed because the pipe was opened for blocking use.
         if unsafe { ConnectNamedPipe(self.0.as_raw_handle(), std::ptr::null_mut()) } == 0 {
@@ -257,7 +258,7 @@ mod tests {
     }
 
     /// What the server replies when a client sends `sent`: each reply frame, parsed.
-    fn replies(sent: Vec<u8>, indexes: &[Index]) -> (Vec<Value>, u64) {
+    fn replies(sent: Vec<u8>, indexes: &[RwLock<Index>]) -> (Vec<Value>, u64) {
         let mut wire = Wire {
             sent: Cursor::new(sent),
             received: Vec::new(),
@@ -273,7 +274,7 @@ mod tests {
     }
 
     /// An index of drive C: with `names` in its root, from record 30 on.
-    fn index(names: &[&str]) -> Vec<Index> {
+    fn index(names: &[&str]) -> Vec<RwLock<Index>> {
         let mut index = Index::new('C', 30 + names.len());
         for (i, name) in names.iter().enumerate() {
             let names = vec![Name {
@@ -289,7 +290,7 @@ mod tests {
                 },
             );
         }
-        vec![index]
+        vec![RwLock::new(index)]
     }
 
     fn ask(query: &str, limit: u64) -> Vec<u8> {
@@ -322,7 +323,7 @@ mod tests {
     }
 
     /// Serves one client on `pipe` and returns what that client was told about "rep".
-    fn served(pipe: &mut Pipe, indexes: &[Index], name: &str) -> Value {
+    fn served(pipe: &mut Pipe, indexes: &[RwLock<Index>], name: &str) -> Value {
         std::thread::scope(|scope| {
             let server = scope.spawn(|| pipe.serve_one(indexes));
             let mut client = connect(name);

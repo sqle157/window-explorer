@@ -148,7 +148,7 @@ Conclusions:
 | 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | done, see "Slice 3 measurements" |
 | 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | done, see "Slice 4: the pipe" |
 | 5 | App starts the indexer and survives without it | 4 | done, see "Slice 5: starting the indexer" |
-| 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
+| 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | done for volumes that keep a journal, see "Slice 6: following the disk" |
 
 Slice 3 parser scenarios, each testable on record bytes without admin rights: a record with a Win32 name is indexed under its parent; a DOS-only short name is skipped in favour of the long one; a name held in an extension record is attributed to its base record; a record failing its fixup check is skipped, not trusted; a free record is skipped; data runs with negative offsets resolve to the right clusters; a `$MFT` whose own extents overflow record 0 is reported as unsupported instead of indexing half the disk.
 
@@ -228,6 +228,43 @@ Known limits:
 - An indexer that dies is not started again.
 - The indexer is elevated from wherever the app's exe is. In a folder the user can write, any program of that user can replace it and wait for the next prompt to be accepted; see Deferred.
 
+### Slice 6: following the disk (2026-12-02)
+
+While serving, the indexer follows each volume's change journal: one thread per drive blocks in `FSCTL_READ_USN_JOURNAL` and applies what comes back to that drive's index, which sits behind a read-write lock. The position is taken (`FSCTL_QUERY_USN_JOURNAL`) before the file table is read, and the changes are applied so that replaying one the table already showed does nothing.
+
+- The journal is only read. The indexer never creates, resizes or deletes one. **A volume without a journal stays the snapshot taken at startup**; the indexer says so on its error output, which nobody sees while the app starts it hidden.
+- A change is applied from the journal record alone (record number, parent, name, folder flag, reason): created or renamed-to adds a name, renamed-from removes that name, deleted removes every name of the record. Renaming a folder moves everything under it for free, because paths are built from parent links.
+- Journal bytes are parsed like file records: every read bounds-checked, a record that does not fit ends the batch.
+- If the journal no longer holds our position (wrapped, deleted, recreated), the drive is read again from scratch and its index swapped in; a second failure straight after a reload stops following instead of looping.
+- **Hard links**: making and removing a link write the same record (the link's name, "hard link change | close" — read from a real journal with `fsutil usn readjournal`). So a name the record already has is taken as removed, one it lacks as made.
+
+Seen running (debug app, release indexer; each time is from the change on disk to the first search showing it, and includes the search itself, 0.1–0.25 s on this loaded machine):
+
+| Change on C: | Result |
+|---|---|
+| File created while the index was still loading | found once serving |
+| File created | found, 0.26 s |
+| Renamed | new name found, old name gone, 0.25 s |
+| Moved into a subfolder; that folder renamed | path follows each time, 0.24–0.28 s |
+| Hard link made, then removed | two names, then one |
+| First name removed while a link remains | the link is still found |
+| Deleted | gone, 0.28 s |
+| 20,000 files created, then deleted | the last one found 0.18 s after the loop; all gone 0.28 s after the delete; search kept answering |
+| Indexer memory (working set) | 353 MB after loading 4.87M names, 354 MB after the 20,000 |
+
+| Not seen | Why |
+|---|---|
+| Changes on D: | D: keeps no change journal on this machine ("Error 1179: The volume change journal is not active"), so it stays a startup snapshot: a file created there was not found. `fsutil usn createjournal` on D: from an elevated prompt would turn it on; that is a write to the volume and left to the user. |
+| Reload after a lost journal | Cannot be provoked without deleting a journal. Only the decision is tested. |
+
+Known limits:
+- A hard link made or removed during the seconds the file table is being read can come out the wrong way round until the next start.
+- A file renamed twice through one open handle keeps its middle name until the next start.
+- Removed names are not reclaimed from memory until a reload.
+- The app cannot tell the user that a drive is not being followed.
+
+Milestone 2 is complete with this slice.
+
 ### Decisions that are expensive to reverse
 
 1. **Pipe protocol**: length-prefixed JSON frames, protocol version in the pipe name. JSON is slower than binary, which does not matter for a few hundred results per query.
@@ -242,6 +279,8 @@ Known limits:
 | File names that are not valid UTF-16 (unpaired surrogates) | They list with a replacement character and cannot be opened. Fix by passing paths as UTF-16 units when one is actually met. |
 | Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Belongs with view options in milestone 4. |
 | Back keeps its entry when the previous folder fails to load | Today the entry is dropped before the load. Fix with tab history in milestone 3. |
+| Telling the user a drive is not followed (no change journal) | Needs a field in the pipe reply and a line in the UI. Worth it once someone is surprised by a stale drive; on this machine that is D:. |
+| Exact hard links during loading, double renames, reclaiming removed names | See slice 6's known limits; each has its fix named in a `ponytail:` comment in `indexer/src/index.rs`. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
 | UAC elevating with a different admin account | The pipe then belongs to that account and the app cannot connect; search falls back to the folder walk. Pass the app user's identity to the indexer if the machine is ever set up that way. |
 | Indexer installed where only admins can write (`Program Files`) | Needed before the app is trusted with daily use outside this repo: today a replaced `indexer.exe` would be elevated by the next accepted prompt. Comes with the installer. |

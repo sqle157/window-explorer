@@ -14,12 +14,16 @@ mod volume;
 mod watch;
 
 use index::Index;
+use journal::Journal;
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::RwLock;
 use std::time::Instant;
 
-/// Indexes each of `drives`, reporting how it went. Drives that fail are left out.
-fn load(drives: &str) -> Vec<Index> {
+/// Indexes each of `drives`, reporting how it went. Drives that fail are left
+/// out. With each index comes its volume's change journal, opened before the
+/// read began, or `None` if the volume keeps none.
+fn load(drives: &str) -> Vec<(RwLock<Index>, Option<Journal>)> {
     // Each drive once, however it was typed: "Cc" must not load C: twice.
     let mut drives: Vec<char> = drives.to_ascii_uppercase().chars().collect();
     drives.sort_unstable();
@@ -33,7 +37,9 @@ fn load(drives: &str) -> Vec<Index> {
             .map(|drive| {
                 scope.spawn(move || {
                     let started = Instant::now();
-                    (volume::load(drive), started.elapsed())
+                    // Before the read, so nothing that changes during it is missed.
+                    let journal = Journal::open(drive);
+                    (volume::load(drive), journal, started.elapsed())
                 })
             })
             .collect();
@@ -43,7 +49,7 @@ fn load(drives: &str) -> Vec<Index> {
             .collect()
     });
     let mut indexes = Vec::new();
-    for (result, took) in loaded {
+    for (result, journal, took) in loaded {
         match result {
             Ok(index) => {
                 println!(
@@ -53,7 +59,13 @@ fn load(drives: &str) -> Vec<Index> {
                     index.aliases(),
                     took.as_millis()
                 );
-                indexes.push(index);
+                if let Err(e) = &journal {
+                    eprintln!(
+                        "{}: changes will not be followed (no change journal: {e})",
+                        index.drive()
+                    );
+                }
+                indexes.push((RwLock::new(index), journal.ok()));
             }
             Err(e) => eprintln!("{e}"),
         }
@@ -62,8 +74,9 @@ fn load(drives: &str) -> Vec<Index> {
     indexes
 }
 
-/// Answers queries on the pipe until the process is ended.
-fn serve(indexes: &[Index]) -> ExitCode {
+/// Answers queries on the pipe until the process is ended, keeping each
+/// index current from its volume's change journal meanwhile.
+fn serve(loaded: Vec<(RwLock<Index>, Option<Journal>)>) -> ExitCode {
     let mut pipe = match serve::Pipe::create(serve::PIPE) {
         Ok(pipe) => pipe,
         Err(e) => {
@@ -75,15 +88,24 @@ fn serve(indexes: &[Index]) -> ExitCode {
         }
     };
     println!("serving on {}", serve::PIPE);
-    loop {
-        if let Err(e) = pipe.serve_one(indexes) {
-            eprintln!("client dropped: {e}");
+    let (indexes, journals): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
+    std::thread::scope(|scope| {
+        for (index, journal) in indexes.iter().zip(journals) {
+            if let Some(journal) = journal {
+                let drive = index.read().map_or('?', |index| index.drive());
+                scope.spawn(move || journal::follow(drive, journal, index));
+            }
         }
-    }
+        loop {
+            if let Err(e) = pipe.serve_one(&indexes) {
+                eprintln!("client dropped: {e}");
+            }
+        }
+    })
 }
 
 /// Answers each of `queries` on standard output.
-fn print(indexes: &[Index], limit: usize, queries: &[String]) {
+fn print(indexes: &[RwLock<Index>], limit: usize, queries: &[String]) {
     let mut out = std::io::stdout().lock();
     for query in queries {
         let started = Instant::now();
@@ -151,13 +173,15 @@ fn main() -> ExitCode {
             if indexes.is_empty() {
                 return ExitCode::FAILURE;
             }
-            serve(&indexes)
+            serve(indexes)
         }
         Mode::Print { drives, limit } => {
             let indexes = load(&drives);
             if indexes.is_empty() {
                 return ExitCode::FAILURE;
             }
+            // A snapshot: the journals are not followed.
+            let indexes: Vec<_> = indexes.into_iter().map(|(index, _)| index).collect();
             print(&indexes, limit, &args[2..]);
             ExitCode::SUCCESS
         }

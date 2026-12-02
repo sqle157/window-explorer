@@ -2,6 +2,16 @@
 //! NTFS already keeps). The journal is only ever read: creating, resizing or
 //! deleting one would be a write to the volume.
 
+use crate::index::Index;
+use std::fs::File;
+use std::io::{Error, ErrorKind, Result};
+use std::os::windows::io::AsRawHandle;
+use std::sync::RwLock;
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{
+    FSCTL_QUERY_USN_JOURNAL, FSCTL_READ_USN_JOURNAL, READ_USN_JOURNAL_DATA_V0, USN_JOURNAL_DATA_V0,
+};
+
 /// Why a journal record was written (`USN_REASON_*`). One record can carry several.
 pub const CREATED: u32 = 0x100;
 pub const DELETED: u32 = 0x200;
@@ -94,9 +104,169 @@ pub fn after(error: i32, progressed: bool) -> After {
     }
 }
 
+/// Applies one journal read to `index`. Returns where to read next, or `None`
+/// if the read was not a journal buffer at all.
+pub fn step(index: &RwLock<Index>, buffer: &[u8]) -> Option<i64> {
+    let (next, changes) = read(buffer)?;
+    if !changes.is_empty() {
+        // One lock for the batch: queries wait for all of it or none.
+        let mut index = index
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for change in &changes {
+            index.apply(change);
+        }
+    }
+    Some(next)
+}
+
+/// A volume's change journal, open at a position.
+pub struct Journal {
+    volume: File,
+    /// Changes when the journal is deleted and made anew; positions in one
+    /// mean nothing in the other.
+    id: u64,
+    next: i64,
+}
+
+impl Journal {
+    /// Opens `drive`'s journal at its current end. Take this *before* reading
+    /// the file table: whatever changes during that read is then replayed.
+    /// Fails if the volume keeps no journal; none is created.
+    pub fn open(drive: char) -> Result<Journal> {
+        let volume = File::open(format!(r"\\.\{drive}:"))?;
+        // SAFETY: the struct is plain integers, so all-zero is a valid value.
+        let mut data: USN_JOURNAL_DATA_V0 = unsafe { std::mem::zeroed() };
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for the whole call, the output pointer
+        // and size describe `data`, and no input or OVERLAPPED is passed.
+        let ok = unsafe {
+            DeviceIoControl(
+                volume.as_raw_handle() as _,
+                FSCTL_QUERY_USN_JOURNAL,
+                std::ptr::null(),
+                0,
+                &mut data as *mut _ as *mut _,
+                size_of::<USN_JOURNAL_DATA_V0>() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(Journal {
+            volume,
+            id: data.UsnJournalID,
+            next: data.NextUsn,
+        })
+    }
+
+    /// Waits until the volume has changes after the position, then fills
+    /// `buffer` with them. Returns how many bytes were written.
+    fn wait(&self, buffer: &mut [u8]) -> Result<usize> {
+        let request = READ_USN_JOURNAL_DATA_V0 {
+            StartUsn: self.next,
+            ReasonMask: u32::MAX,
+            ReturnOnlyOnClose: 0,
+            Timeout: 0,
+            BytesToWaitFor: 1,
+            UsnJournalID: self.id,
+        };
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for the whole call; the input pointer
+        // and size describe `request`, the output ones `buffer`; the handle
+        // was opened for blocking use, so no OVERLAPPED is passed.
+        let ok = unsafe {
+            DeviceIoControl(
+                self.volume.as_raw_handle() as _,
+                FSCTL_READ_USN_JOURNAL,
+                &request as *const _ as *const _,
+                size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(returned as usize)
+    }
+}
+
+/// Keeps `index` current with `drive` for as long as the journal can be read.
+/// Never returns while it can.
+pub fn follow(drive: char, mut journal: Journal, index: &RwLock<Index>) {
+    let mut buffer = vec![0u8; 64 << 10];
+    let mut progressed = false;
+    loop {
+        let failed = match journal.wait(&mut buffer) {
+            Ok(len) => match step(index, &buffer[..len]) {
+                Some(next) => {
+                    if next == journal.next {
+                        // The wait returned with nothing new: do not spin on it.
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    journal.next = next;
+                    progressed = true;
+                    continue;
+                }
+                None => Error::new(ErrorKind::InvalidData, "not a journal buffer"),
+            },
+            Err(failed) => failed,
+        };
+        if after(failed.raw_os_error().unwrap_or(0), progressed) == After::Stop {
+            eprintln!("{drive}: no longer following changes: {failed}");
+            return;
+        }
+        eprintln!("{drive}: the change journal was lost ({failed}); reading the drive again");
+        // Position first, table second, as at startup. Queries are answered
+        // from the old index until the new one is swapped in.
+        let reloaded = Journal::open(drive)
+            .map_err(|e| e.to_string())
+            .and_then(|journal| Ok((journal, crate::volume::load(drive)?)));
+        match reloaded {
+            Ok((fresh, loaded)) => {
+                *index
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = loaded;
+                journal = fresh;
+                progressed = false;
+            }
+            Err(e) => {
+                eprintln!("{drive}: no longer following changes: {e}");
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_is_applied_in_order_and_returns_where_to_read_next() {
+        let index = RwLock::new(Index::new('C', 100));
+        let batch = buffer(
+            9000,
+            &[
+                record(40, 5, CREATED, 0, "draft.txt"),
+                record(40, 5, RENAMED_FROM, 0, "draft.txt"),
+                record(40, 5, RENAMED_FROM | RENAMED_TO, 0, "final.txt"),
+            ],
+        );
+
+        let next = step(&index, &batch);
+
+        let found = index.read().unwrap().search(".txt", 500);
+        assert_eq!(next, Some(9000));
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].path, r"C:\final.txt");
+        assert_eq!(step(&index, &[1, 2, 3]), None);
+    }
 
     const FOLDER: u32 = 0x10;
 

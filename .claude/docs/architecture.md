@@ -13,6 +13,7 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | `indexer/src/record.rs` | NTFS file records parsed from bytes: fixup check, every long name with its parent, extension records, `$MFT` extents. No disk access. |
 | `indexer/src/index.rs` | `Index`: every name on one volume by record number, paths rebuilt from parent links, `search` with the same rules as `search.rs`. |
 | `indexer/src/volume.rs` | Opens a volume read-only (needs admin) and reads its `$MFT` into an `Index`; lists the fixed drives. |
+| `indexer/src/journal.rs` | A volume's change journal (USN), read only: parses its records, and `follow` keeps one drive's index current, reloading the drive if the journal loses its history. |
 | `indexer/src/watch.rs` | Waits for the app's process to end, so the indexer can exit with it. |
 | `indexer/src/serve.rs` | The named pipe: length-prefixed JSON frames, request validation, the pipe's access list, one client at a time. |
 | `indexer/src/main.rs` | Command line: `indexer serve <app process id> [drive letters]` (answer on the pipe until that process ends; every fixed drive by default) or `indexer <drive letters> <limit> <query>...` (print). Separate crate, not linked to Tauri, query-only. |
@@ -26,6 +27,7 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 - Startup: `main.rs` → `explorer_lib::run()` → Tauri window "Explorer" → WebView2 loads `index.html` → `main.tsx` → `App`. In parallel: `indexer::start` → UAC prompt → `indexer serve <app pid>` loads every fixed drive (4–5 s) and serves the pipe; it exits when the app does.
 - Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
 - Search: typing in the search box → 150 ms pause → `search` command → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
+- Keeping current: per drive, `Journal::open` (before the file table is read) → `journal::follow` blocks on the volume's change journal → `Index::apply` under that drive's write lock; queries take read locks. A drive without a journal stays a startup snapshot.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->

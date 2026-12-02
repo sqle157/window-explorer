@@ -4,6 +4,7 @@ use crate::journal::{CLOSED, CREATED, Change, DELETED, LINK_CHANGED, RENAMED_FRO
 use crate::record::Record;
 use memchr::memmem::Finder;
 use serde::Serialize;
+use std::sync::RwLock;
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,10 +20,15 @@ pub struct Found {
     pub truncated: bool,
 }
 
-/// `query` over every index in turn, sharing one `limit`.
-pub fn search_all(indexes: &[Index], query: &str, limit: usize) -> Found {
+/// `query` over every index in turn, sharing one `limit`. Each index is
+/// locked only while it is searched, so a drive taking in changes holds up
+/// nothing but its own turn.
+pub fn search_all(indexes: &[RwLock<Index>], query: &str, limit: usize) -> Found {
     let mut all = Found::default();
     for index in indexes {
+        let index = index
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let found = index.search(query, limit - all.hits.len());
         all.hits.extend(found.hits);
         all.truncated |= found.truncated;
@@ -63,8 +69,6 @@ pub struct Index {
     /// The second and later names of hard-linked files, each with its record
     /// number. Only files have them, so nothing here is ever a parent.
     links: Vec<(u32, Slot)>,
-    /// Records whose new hard link has been reported but not yet closed; see `apply`.
-    pending: Vec<u32>,
 }
 
 impl Index {
@@ -75,7 +79,6 @@ impl Index {
             names: Vec::new(),
             slots: vec![Slot::default(); records],
             links: Vec::new(),
-            pending: Vec::new(),
         }
     }
 
@@ -208,7 +211,6 @@ impl Index {
         if std::mem::take(slot).linked {
             self.links.retain(|(of, _)| *of as usize != number);
         }
-        self.pending.retain(|&of| of as usize != number);
     }
 
     /// Brings the index up to date with one change from the volume's journal.
@@ -238,21 +240,21 @@ impl Index {
         } else if has(DELETED) {
             self.forget(number);
         } else if has(LINK_CHANGED) {
-            // The journal does not say whether a hard link was made or
-            // removed. Making one is reported at once and again at close;
-            // removing one happens at close and is reported only then.
-            let awaited = self.pending.iter().position(|&of| of as usize == number);
-            match (has(CLOSED), awaited) {
-                (false, _) => {
+            // Making a hard link and removing one write the same record: the
+            // link's name, "hard link change | close" (seen in a real journal
+            // on 2026-12-02). So a name the record has is taken to be removed
+            // and one it lacks to be made, counted once, at the close.
+            // ponytail: unlike everything else here this is not safe to
+            // replay. A link made or removed in the seconds the file table
+            // is being read can come out the wrong way round until the next
+            // start; re-reading that file's record from the table would
+            // settle it.
+            if has(CLOSED) {
+                if self.find(number, parent, &change.name).is_some() {
+                    self.remove(number, parent, &change.name);
+                } else {
                     self.insert(number, parent, change);
-                    if awaited.is_none() {
-                        self.pending.push(number as u32);
-                    }
                 }
-                (true, Some(made)) => {
-                    self.pending.swap_remove(made);
-                }
-                (true, None) => self.remove(number, parent, &change.name),
             }
         } else if has(CREATED) || has(RENAMED_TO) {
             self.insert(number, parent, change);
@@ -756,26 +758,35 @@ mod tests {
     fn a_new_hard_link_is_a_second_name() {
         let index = after(
             index(&[(30, ROOT, "a", true), (40, ROOT, "one.txt", false)]),
-            &[
-                change(40, 30, "two.txt", LINK_CHANGED),
-                change(40, 30, "two.txt", LINK_CHANGED | CLOSED),
-            ],
+            &[change(40, 30, "two.txt", LINK_CHANGED | CLOSED)],
         );
 
         assert_eq!(paths(&index, ".txt"), [r"C:\one.txt", r"C:\a\two.txt"]);
     }
 
     #[test]
+    fn a_hard_link_change_counts_once_however_often_it_is_reported() {
+        // Should a change ever be reported before its close as well, only
+        // the close may count: two reports would add the name and remove it.
+        let index = after(
+            index(&[(40, ROOT, "one.txt", false)]),
+            &[
+                change(40, ROOT, "two.txt", LINK_CHANGED),
+                change(40, ROOT, "two.txt", LINK_CHANGED | CLOSED),
+            ],
+        );
+
+        assert_eq!(paths(&index, ".txt"), [r"C:\one.txt", r"C:\two.txt"]);
+    }
+
+    #[test]
     fn a_removed_hard_link_leaves_the_other_names() {
-        // Making a link is reported when made and again at close; removing
-        // one is reported once, already closed.
+        // As seen in a real journal: making a link and removing one write the
+        // same record, the link's name with "hard link change | close".
         let linked = || {
             after(
                 index(&[(40, ROOT, "one.txt", false)]),
-                &[
-                    change(40, ROOT, "two.txt", LINK_CHANGED),
-                    change(40, ROOT, "two.txt", LINK_CHANGED | CLOSED),
-                ],
+                &[change(40, ROOT, "two.txt", LINK_CHANGED | CLOSED)],
             )
         };
 
@@ -798,8 +809,8 @@ mod tests {
         let index = after(
             index(&[(40, ROOT, "one.txt", false), (41, ROOT, "keep.txt", false)]),
             &[
-                change(40, ROOT, "two.txt", LINK_CHANGED),
-                change(41, ROOT, "kept-too.txt", LINK_CHANGED),
+                change(40, ROOT, "two.txt", LINK_CHANGED | CLOSED),
+                change(41, ROOT, "kept-too.txt", LINK_CHANGED | CLOSED),
                 change(40, ROOT, "two.txt", DELETED | CLOSED),
             ],
         );
