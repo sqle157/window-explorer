@@ -346,7 +346,7 @@ Slice 1 comes first because it carries the one unknown: driving `IFileOperation`
 
 ### Slice 1: delete (2026-12-02)
 
-The Delete key sends the selected entry to the Recycle Bin: `delete` command → `fileops::recycle` → the shell's `IFileOperation`, on a thread made for the one operation. The core refuses any path that is not absolute, does not exist or is a drive root before the shell is asked. The `windows` crate (already in the lock file through Tauri) is used for the COM interfaces.
+The Delete key sends the selected entry to the Recycle Bin: `delete` command → `fileops::recycle` → the shell's `IFileOperation`, on a thread made for the one operation. The core refuses an empty list and any path that is not absolute, does not exist, is a drive root or contains `.` or `..`, before the shell is asked. The UI runs one delete at a time, lists the folder again afterwards even when the shell reports a cancel (part may already be gone), and leaves the view alone if another folder was opened while a shell dialog was up. The `windows` crate (already in the lock file through Tauri) is used for the COM interfaces.
 
 Seen running (debug app, files made for the purpose in a scratch folder):
 
@@ -355,7 +355,7 @@ Seen running (debug app, files made for the purpose in a scratch folder):
 | Delete on a file | gone from the list and the disk; in the Recycle Bin; restored from there with its content |
 | Delete on a folder with a subfolder and a file | gone; restored whole |
 | Delete on a file another program holds open | the shell shows "File In Use"; closing it leaves the file, the list and no error |
-| The app while that dialog is open | still lists a folder (6 ms) and still deletes another file |
+| The app while that dialog is open | still lists a folder (6 ms) |
 | Delete on a search hit | file gone, hit leaves the list, the search text stays |
 
 | Not seen | Why |
