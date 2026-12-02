@@ -2,18 +2,31 @@
 
 use crate::record::Record;
 use memchr::memmem::Finder;
+use serde::Serialize;
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub path: String,
     pub is_dir: bool,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Found {
     pub hits: Vec<Hit>,
     /// More matched than `limit` allowed.
     pub truncated: bool,
+}
+
+/// `query` over every index in turn, sharing one `limit`.
+pub fn search_all(indexes: &[Index], query: &str, limit: usize) -> Found {
+    let mut all = Found::default();
+    for index in indexes {
+        let found = index.search(query, limit - all.hits.len());
+        all.hits.extend(found.hits);
+        all.truncated |= found.truncated;
+    }
+    all
 }
 
 /// Record 5 is always the volume's root folder.
