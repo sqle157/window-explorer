@@ -1,3 +1,4 @@
+pub mod fileops;
 pub mod indexer;
 pub mod listing;
 pub mod search;
@@ -61,6 +62,20 @@ fn open_path(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(openable(&path)?, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Sends files and folders to the Recycle Bin. `false`: the user cancelled.
+#[tauri::command]
+async fn delete(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<bool, String> {
+    let targets = paths
+        .iter()
+        .map(|path| fileops::deletable(path).map(Path::to_path_buf))
+        .collect::<Result<Vec<_>, _>>()?;
+    // The shell's dialogs belong to this window, so they stay in front of it.
+    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    tauri::async_runtime::spawn_blocking(move || fileops::recycle(owner, &targets))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -71,7 +86,9 @@ pub fn run() {
             std::thread::spawn(indexer::start);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_dir, open_path, search])
+        .invoke_handler(tauri::generate_handler![
+            delete, list_dir, open_path, search
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
