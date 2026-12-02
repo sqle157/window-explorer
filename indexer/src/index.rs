@@ -42,9 +42,8 @@ const ROOT: usize = 5;
 /// name here, which also cuts everything beneath them off from the root.
 const FIRST_USER_RECORD: usize = 16;
 /// How far past the table it was loaded with journal changes may grow the
-/// index, in all. A number beyond that is not taken for a real file.
-// ponytail: a volume that gains more than a million file records between two
-// starts of the app stops seeing its newest files; reload the drive then.
+/// index, in all. A number beyond that marks the index `worn`, so the drive
+/// is read again and the larger table becomes the new starting size.
 const GROWTH: usize = 1 << 20;
 /// Name bytes past which the index should be loaded afresh: offsets into
 /// `names` are 32 bits, and names the journal removed are never reclaimed.
@@ -76,6 +75,8 @@ pub struct Index {
     links: Vec<(u32, Slot)>,
     /// How many records the file table held when it was read.
     loaded: usize,
+    /// A change named a record further past that than the index may grow.
+    outgrown: bool,
 }
 
 impl Index {
@@ -87,13 +88,15 @@ impl Index {
             slots: vec![Slot::default(); records],
             links: Vec::new(),
             loaded: records,
+            outgrown: false,
         }
     }
 
-    /// Whether so many names have piled up that the drive should be read
-    /// again, which keeps only the live ones.
+    /// Whether the drive should be read again: the file table outgrew the
+    /// index, or so many names have piled up that only a fresh read, which
+    /// keeps the live ones, makes room.
     pub fn worn(&self) -> bool {
-        self.names.len() >= WORN
+        self.outgrown || self.names.len() >= WORN
     }
 
     /// Takes in record `number`. Numbers past the table are ignored: they come
@@ -180,6 +183,7 @@ impl Index {
     /// Adds a name the journal reported, unless the record already has it.
     fn insert(&mut self, number: usize, parent: u32, change: &Change) {
         if number >= self.loaded + GROWTH {
+            self.outgrown = true;
             return;
         }
         if number >= self.slots.len() {
@@ -783,6 +787,24 @@ mod tests {
 
         assert_eq!(paths(&index, "past"), [r"C:\edge-past.txt"]);
         assert_eq!(index.slots.len(), 100 + GROWTH);
+    }
+
+    #[test]
+    fn a_file_past_the_growth_limit_asks_for_the_drive_to_be_read_again() {
+        let within = after(
+            index(&[]),
+            &[change((100 + GROWTH - 1) as u64, ROOT, "a.txt", CREATED)],
+        );
+        let beyond = after(
+            index(&[]),
+            &[change((100 + GROWTH) as u64, ROOT, "a.txt", CREATED)],
+        );
+        // Not a file record number at all: nothing a fresh read would find.
+        let absurd = after(index(&[]), &[change(1 << 40, ROOT, "a.txt", CREATED)]);
+
+        assert!(!within.worn());
+        assert!(beyond.worn());
+        assert!(!absurd.worn());
     }
 
     #[test]

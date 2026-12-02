@@ -231,7 +231,7 @@ pub fn follow(drive: char, mut journal: Journal, index: &RwLock<Index>) {
                     }
                     continue;
                 }
-                eprintln!("{drive}: too many old names kept; reading the drive again");
+                eprintln!("{drive}: the index no longer fits the drive; reading the drive again");
             }
             Err(failed) => {
                 if after(failed.raw_os_error().unwrap_or(0), progressed) == After::Stop {
