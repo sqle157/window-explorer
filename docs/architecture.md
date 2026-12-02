@@ -83,7 +83,7 @@ Why not elevate the whole app: Windows blocks drag-and-drop between elevated and
 | `notify` crate | Folder watching over `ReadDirectoryChangesW`. |
 | pnpm, `cargo test`, vitest | Defaults; vitest is added when the UI gains logic worth testing. |
 
-One Rust crate (`src-tauri`) for now. The indexer becomes a second binary in the same workspace at milestone 2. Libraries are added in the milestone that first uses them, not before.
+Two Rust crates: `src-tauri` (the app's core) and `indexer` (the elevated search helper). They are deliberately not one workspace: the indexer must not link Tauri, and a shared workspace would move the core's build folder. The indexer uses `windows-sys` (the same Win32 API without wrappers) for its one ioctl and `memchr` for scanning. Libraries are added in the milestone that first uses them, not before.
 
 ## Milestones
 
@@ -145,12 +145,37 @@ Conclusions:
 |---|---|---|---|
 | 1 | Spikes: measure assumptions 6 and 7, then direct `$MFT` reading | — | done |
 | 2 | Search the current folder tree, no admin (later the fallback) | — | done: one answer per search, capped at 500 results, 150 ms after the last keystroke |
-| 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | not started |
+| 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | done, see "Slice 3 measurements" |
 | 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | not started |
 | 5 | App starts the indexer and survives without it | 4 | not started |
 | 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
 
 Slice 3 parser scenarios, each testable on record bytes without admin rights: a record with a Win32 name is indexed under its parent; a DOS-only short name is skipped in favour of the long one; a name held in an extension record is attributed to its base record; a record failing its fixup check is skipped, not trusted; a free record is skipped; data runs with negative offsets resolve to the right clusters; a `$MFT` whose own extents overflow record 0 is reported as unsupported instead of indexing half the disk.
+
+### Slice 3 measurements (2026-12-02)
+
+The `indexer` crate, release build, run elevated on the same machine: `indexer CD 500 <queries>`.
+
+| Measure | C: | D: |
+|---|---|---|
+| Read + parse, three runs (both drives at once) | 3.0–3.6 s | 4.2–4.6 s |
+| Both drives ready | 4.2–4.6 s | |
+| Files and folders indexed | 2,195,666 | 2,229,414 |
+| Further names through hard links | 436,927 | 3,408 |
+
+| Query over both drives (4.87M names, one thread) | Time |
+|---|---|
+| Common word, stops at 500 hits (`json`, `package.json`) | 4–5 ms |
+| Word with few or no matches, whole scan | 80–95 ms |
+| Name word plus path word (`windows\system32\ notepad`) | 83 ms |
+| Path word only, no match (`zzz\qqq`) | 3.6 s |
+
+What this settles:
+- The under-count of the second spike is gone: the entry counts are within 0.02% of the enumeration ioctl's (2,195,519 and 2,229,054 earlier the same day), now that names in extension records are attributed to their base record.
+- Hard links matter on a system drive: 437k extra names on C:, because most of `System32` is hard-linked from `WinSxS`. Indexing only a file's first name made `System32\notepad.exe` unfindable, so every long name is indexed.
+- A full scan is 80–95 ms, not the 3–13 ms per drive of the first spike. The index stores each name as shown and lowercased, side by side, and walks one slot per file record. It is still inside a keystroke; scanning the drives in parallel and keeping the lowercase names contiguous are the known ways down.
+- A query made only of path words builds every path on both drives: 3.6 s when nothing matches. Left as is, with a comment in `index.rs`; a per-folder path cache is the fix if it is ever typed in practice.
+- Not measured: memory in use.
 
 ### Decisions that are expensive to reverse
 

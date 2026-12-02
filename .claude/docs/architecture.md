@@ -10,6 +10,10 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only) and `search` (a newer search supersedes the walk of an older one). |
 | `src-tauri/src/listing.rs` | `Entry`, `resolve` (typed path made absolute) and `list_dir` (folders first, then by name). |
 | `src-tauri/src/search.rs` | `search`: walks a folder tree for names matching every word of a query, capped, skipping unreadable folders and never entering junctions. |
+| `indexer/src/record.rs` | NTFS file records parsed from bytes: fixup check, every long name with its parent, extension records, `$MFT` extents. No disk access. |
+| `indexer/src/index.rs` | `Index`: every name on one volume by record number, paths rebuilt from parent links, `search` with the same rules as `search.rs`. |
+| `indexer/src/volume.rs` | Opens a volume read-only (needs admin) and reads its `$MFT` into an `Index`. |
+| `indexer/src/main.rs` | Command line: `indexer <drive letters> <limit> <query>...`. Separate crate, not linked to Tauri, query-only. |
 | `src-tauri/build.rs` | `tauri_build::build()`. |
 | `src/main.tsx` | Mounts React into `index.html`. |
 | `src/App.tsx`, `src/App.css` | The whole UI: address bar, Back/Up, search box, file table, keyboard handling. `src/App.test.tsx` covers it against a mocked IPC. |
