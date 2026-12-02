@@ -346,7 +346,7 @@ Slice 1 comes first because it carries the one unknown: driving `IFileOperation`
 
 ### Slice 1: delete (2026-12-02)
 
-The Delete key sends the selected entry to the Recycle Bin: `delete` command → `fileops::recycle` → the shell's `IFileOperation`, on a thread made for the one operation. The core refuses an empty list and any path that is not absolute, does not exist, is a drive root or contains `.` or `..`, before the shell is asked. The UI runs one delete at a time, lists the folder again afterwards even when the shell reports a cancel (part may already be gone), and leaves the view alone if another folder was opened while a shell dialog was up. The `windows` crate (already in the lock file through Tauri) is used for the COM interfaces.
+The Delete key sends the selected entry to the Recycle Bin: `delete` command → `fileops::recycle` → the shell's `IFileOperation`, on a thread made for the one operation. The core refuses an empty list and any path that does not exist, is a drive root, contains `..`, or is not of the form `C:\…` or `\\server\share\…`, before the shell is asked. The UI runs one delete at a time, lists the folder again afterwards even when the shell reports a cancel (part may already be gone), and leaves the view alone if another folder was opened while a shell dialog was up. The `windows` crate (already in the lock file through Tauri) is used for the COM interfaces.
 
 Seen running (debug app, files made for the purpose in a scratch folder):
 
