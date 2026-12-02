@@ -41,9 +41,14 @@ const ROOT: usize = 5;
 /// Records below this are NTFS's own files (`$MFT`, `$Extend`, …). They get no
 /// name here, which also cuts everything beneath them off from the root.
 const FIRST_USER_RECORD: usize = 16;
-/// How far past the table one journal change may grow the index. The file
-/// table grows a little at a time; a number far beyond it is not a real file.
+/// How far past the table it was loaded with journal changes may grow the
+/// index, in all. A number beyond that is not taken for a real file.
+// ponytail: a volume that gains more than a million file records between two
+// starts of the app stops seeing its newest files; reload the drive then.
 const GROWTH: usize = 1 << 20;
+/// Name bytes past which the index should be loaded afresh: offsets into
+/// `names` are 32 bits, and names the journal removed are never reclaimed.
+const WORN: usize = 3 << 30;
 
 #[derive(Clone, Default)]
 struct Slot {
@@ -69,6 +74,8 @@ pub struct Index {
     /// The second and later names of hard-linked files, each with its record
     /// number. Only files have them, so nothing here is ever a parent.
     links: Vec<(u32, Slot)>,
+    /// How many records the file table held when it was read.
+    loaded: usize,
 }
 
 impl Index {
@@ -79,7 +86,14 @@ impl Index {
             names: Vec::new(),
             slots: vec![Slot::default(); records],
             links: Vec::new(),
+            loaded: records,
         }
+    }
+
+    /// Whether so many names have piled up that the drive should be read
+    /// again, which keeps only the live ones.
+    pub fn worn(&self) -> bool {
+        self.names.len() >= WORN
     }
 
     /// Takes in record `number`. Numbers past the table are ignored: they come
@@ -165,10 +179,10 @@ impl Index {
 
     /// Adds a name the journal reported, unless the record already has it.
     fn insert(&mut self, number: usize, parent: u32, change: &Change) {
+        if number >= self.loaded + GROWTH {
+            return;
+        }
         if number >= self.slots.len() {
-            if number - self.slots.len() >= GROWTH {
-                return;
-            }
             self.slots.resize(number + 1, Slot::default());
         }
         if self.find(number, parent, &change.name).is_some() {
@@ -752,6 +766,23 @@ mod tests {
             [r"C:\just-past.txt", r"C:\further-past.txt"]
         );
         assert_eq!(index.slots.len(), 5001);
+    }
+
+    #[test]
+    fn the_index_grows_only_so_far_past_the_table_it_was_loaded_with() {
+        // `index` makes a table of 100 records. Each change is within reach
+        // of the one before it; only the first is within reach of the load.
+        let index = after(
+            index(&[]),
+            &[
+                change((100 + GROWTH - 1) as u64, ROOT, "edge-past.txt", CREATED),
+                change((100 + GROWTH) as u64, ROOT, "beyond-past.txt", CREATED),
+                change(u32::MAX as u64, ROOT, "far-past.txt", CREATED),
+            ],
+        );
+
+        assert_eq!(paths(&index, "past"), [r"C:\edge-past.txt"]);
+        assert_eq!(index.slots.len(), 100 + GROWTH);
     }
 
     #[test]

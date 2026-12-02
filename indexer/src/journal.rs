@@ -120,18 +120,22 @@ pub fn step(index: &RwLock<Index>, buffer: &[u8]) -> Option<i64> {
     Some(next)
 }
 
-/// A volume's change journal, open at a position.
+/// A position in a volume's change journal. It holds no handle: a volume kept
+/// open could not be checked, dismounted or safely removed.
 pub struct Journal {
-    volume: File,
+    drive: char,
     /// Changes when the journal is deleted and made anew; positions in one
     /// mean nothing in the other.
     id: u64,
     next: i64,
 }
 
+/// How long to leave a volume alone after a read that brought nothing new.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
+
 impl Journal {
-    /// Opens `drive`'s journal at its current end. Take this *before* reading
-    /// the file table: whatever changes during that read is then replayed.
+    /// `drive`'s journal at its current end. Take this *before* reading the
+    /// file table: whatever changes during that read is then replayed.
     /// Fails if the volume keeps no journal; none is created.
     pub fn open(drive: char) -> Result<Journal> {
         let volume = File::open(format!(r"\\.\{drive}:"))?;
@@ -156,21 +160,23 @@ impl Journal {
             return Err(Error::last_os_error());
         }
         Ok(Journal {
-            volume,
+            drive,
             id: data.UsnJournalID,
             next: data.NextUsn,
         })
     }
 
-    /// Waits until the volume has changes after the position, then fills
-    /// `buffer` with them. Returns how many bytes were written.
-    fn wait(&self, buffer: &mut [u8]) -> Result<usize> {
+    /// Fills `buffer` with the changes after the position, without waiting
+    /// for any: with none, only the position comes back. Returns how many
+    /// bytes were written. The volume is open only for the call.
+    fn poll(&self, buffer: &mut [u8]) -> Result<usize> {
+        let volume = File::open(format!(r"\\.\{}:", self.drive))?;
         let request = READ_USN_JOURNAL_DATA_V0 {
             StartUsn: self.next,
             ReasonMask: u32::MAX,
             ReturnOnlyOnClose: 0,
             Timeout: 0,
-            BytesToWaitFor: 1,
+            BytesToWaitFor: 0,
             UsnJournalID: self.id,
         };
         let mut returned = 0u32;
@@ -179,7 +185,7 @@ impl Journal {
         // was opened for blocking use, so no OVERLAPPED is passed.
         let ok = unsafe {
             DeviceIoControl(
-                self.volume.as_raw_handle() as _,
+                volume.as_raw_handle() as _,
                 FSCTL_READ_USN_JOURNAL,
                 &request as *const _ as *const _,
                 size_of::<READ_USN_JOURNAL_DATA_V0>() as u32,
@@ -200,28 +206,43 @@ impl Journal {
 /// Never returns while it can.
 pub fn follow(drive: char, mut journal: Journal, index: &RwLock<Index>) {
     let mut buffer = vec![0u8; 64 << 10];
-    let mut progressed = false;
+    // True at the start too: a journal lost during the first load is worth
+    // one more.
+    let mut progressed = true;
+    // Whether reading the drive again can make a worn index smaller.
+    let mut shrinks = true;
     loop {
-        let failed = match journal.wait(&mut buffer) {
-            Ok(len) => match step(index, &buffer[..len]) {
-                Some(next) => {
-                    if next == journal.next {
-                        // The wait returned with nothing new: do not spin on it.
-                        std::thread::sleep(std::time::Duration::from_millis(100));
+        let stepped = journal.poll(&mut buffer).and_then(|len| {
+            step(index, &buffer[..len])
+                .ok_or_else(|| Error::new(ErrorKind::InvalidData, "not a journal buffer"))
+        });
+        match stepped {
+            Ok(next) => {
+                let news = next != journal.next;
+                journal.next = next;
+                progressed = true;
+                let worn = index
+                    .read()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .worn();
+                if !(worn && shrinks) {
+                    if !news {
+                        std::thread::sleep(PAUSE);
                     }
-                    journal.next = next;
-                    progressed = true;
                     continue;
                 }
-                None => Error::new(ErrorKind::InvalidData, "not a journal buffer"),
-            },
-            Err(failed) => failed,
-        };
-        if after(failed.raw_os_error().unwrap_or(0), progressed) == After::Stop {
-            eprintln!("{drive}: no longer following changes: {failed}");
-            return;
+                eprintln!("{drive}: too many old names kept; reading the drive again");
+            }
+            Err(failed) => {
+                if after(failed.raw_os_error().unwrap_or(0), progressed) == After::Stop {
+                    eprintln!("{drive}: no longer following changes: {failed}");
+                    return;
+                }
+                eprintln!(
+                    "{drive}: the change journal was lost ({failed}); reading the drive again"
+                );
+            }
         }
-        eprintln!("{drive}: the change journal was lost ({failed}); reading the drive again");
         // Position first, table second, as at startup. Queries are answered
         // from the old index until the new one is swapped in.
         let reloaded = Journal::open(drive)
@@ -229,6 +250,7 @@ pub fn follow(drive: char, mut journal: Journal, index: &RwLock<Index>) {
             .and_then(|journal| Ok((journal, crate::volume::load(drive)?)));
         match reloaded {
             Ok((fresh, loaded)) => {
+                shrinks = !loaded.worn();
                 *index
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = loaded;
