@@ -135,6 +135,29 @@ function App() {
     else invoke("open_path", { path: entry.path }).catch((e) => setError(String(e)));
   }
 
+  /// Sends `entry` to the Recycle Bin; the shell asks and reports as it would in Explorer.
+  async function remove(entry: Entry) {
+    try {
+      // False: a shell dialog was cancelled, so nothing changed.
+      if (!(await invoke<boolean>("delete", { paths: [entry.path] }))) return;
+      if (results) {
+        // ponytail: trimmed here rather than searched again, so what was inside
+        // a deleted folder stays listed until the next search.
+        setResults((r) => r && { ...r, hits: r.hits.filter((hit) => hit.path !== entry.path) });
+        setSelected((s) => Math.max(0, Math.min(s, results.hits.length - 2)));
+      } else if (listing) {
+        const request = ++latest.current;
+        const next = await invoke<Listing>("list_dir", { path: listing.path });
+        if (request !== latest.current) return;
+        setListing(next);
+        setSelected((s) => Math.max(0, Math.min(s, next.entries.length - 1)));
+      }
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
   function up() {
     if (listing?.parent) go(listing.parent);
   }
@@ -156,6 +179,7 @@ function App() {
     if (e.key === "ArrowDown") select(selected + 1);
     else if (e.key === "ArrowUp") select(selected - 1);
     else if (e.key === "Enter" && entries[selected]) open(entries[selected]);
+    else if (e.key === "Delete" && entries[selected]) remove(entries[selected]);
     else if (e.key === "Backspace") up();
     else return;
     e.preventDefault();

@@ -39,12 +39,25 @@ let calls: [string, unknown][];
 let queries: string[];
 // A path listed here answers only once its promise resolves: a slow folder.
 let slow: Record<string, Promise<void>>;
+// What `delete` answers: done, cancelled (false), or a failure to throw.
+let deleting: boolean | { fails: string };
+// Paths a `delete` removed; `list_dir` no longer shows them.
+let gone: string[];
 
 beforeEach(() => {
   calls = [];
   queries = [];
   slow = {};
+  deleting = true;
+  gone = [];
   mockIPC(async (cmd, args) => {
+    if (cmd === "delete") {
+      const paths = (args as { paths: string[] }).paths;
+      calls.push([cmd, paths]);
+      if (typeof deleting === "object") throw deleting.fails;
+      if (deleting) gone.push(...paths);
+      return deleting;
+    }
     const path = (args as { path: string | null }).path;
     calls.push([cmd, path]);
     if (cmd === "search") {
@@ -56,9 +69,9 @@ beforeEach(() => {
     }
     if (cmd !== "list_dir") return;
     await slow[path ?? HOME];
-    const listing = disk[path ?? HOME];
+    const listing = disk[path ?? HOME] as { entries: { path: string }[] } | undefined;
     if (!listing) throw "The system cannot find the path specified.";
-    return listing;
+    return { ...listing, entries: listing.entries.filter((e) => !gone.includes(e.path)) };
   });
 });
 
@@ -376,4 +389,72 @@ test("moves selection with the keyboard", async () => {
 
   await user.keyboard("{Backspace}");
   await waitFor(() => expect(address()).toBe("C:\\Users"));
+});
+
+test("Delete sends the selected entry to the Recycle Bin and lists the folder again", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+  expect(screen.getByText("Docs")).toBeTruthy();
+  expect(calls).toEqual([
+    ["list_dir", null],
+    ["delete", [`${HOME}\\notes.txt`]],
+    ["list_dir", HOME],
+  ]);
+  expect(address()).toBe(HOME);
+  expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("a cancelled delete changes nothing", async () => {
+  deleting = false;
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(calls).toContainEqual(["delete", [`${HOME}\\notes.txt`]]));
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(calls.filter(([cmd]) => cmd === "list_dir")).toHaveLength(1);
+});
+
+test("a failed delete shows why and keeps the entry", async () => {
+  deleting = { fails: "The file is in use." };
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Delete}");
+
+  expect((await screen.findByRole("alert")).textContent).toContain("in use");
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+});
+
+test("Delete on a search result removes that hit", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-b.txt"));
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(screen.queryByText("tri-b.txt")).toBeNull());
+  expect(calls).toContainEqual(["delete", [`${HOME}\\tri-b.txt`]]);
+  expect(screen.getByText("tri-a.txt")).toBeTruthy();
+  expect(screen.getByText("tri-c.txt")).toBeTruthy();
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("tri");
+  expect(queries).toEqual(["tri"]);
+});
+
+test("Delete in an empty folder does nothing", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await screen.findByText("This folder is empty");
+  screen.getByLabelText("Files").focus();
+
+  await user.keyboard("{Delete}");
+
+  expect(calls.some(([cmd]) => cmd === "delete")).toBe(false);
 });
