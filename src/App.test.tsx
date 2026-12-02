@@ -28,6 +28,7 @@ const finds: Record<string, unknown> = {
   doc: { hits: [dir("Docs", `${HOME}\\Docs`)], truncated: false },
   many: { hits: [file("many.txt", `${HOME}\\many.txt`)], truncated: true },
   zzz: { hits: [], truncated: false },
+  walk: { hits: [file("walked.txt", `${HOME}/walked.txt`)], truncated: false, folderOnly: true },
   tri: {
     hits: ["a", "b", "c"].map((n) => file(`tri-${n}.txt`, `${HOME}\\tri-${n}.txt`)),
     truncated: false,
@@ -256,6 +257,21 @@ test("says when results are capped", async () => {
   await user.type(screen.getByLabelText("Search"), "many");
 
   expect(await screen.findByText("Showing the first 500 results")).toBeTruthy();
+});
+
+test("says when results cover this folder only", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "walk");
+
+  await screen.findByText("walked.txt");
+  expect(screen.getByRole("status").textContent).toBe("Showing matches under this folder only");
+
+  await user.clear(screen.getByLabelText("Search"));
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await screen.findByText("report.txt");
+  expect(screen.queryByRole("status")).toBeNull();
 });
 
 test("says it is searching until the answer arrives", async () => {

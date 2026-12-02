@@ -1,3 +1,4 @@
+pub mod indexer;
 pub mod listing;
 pub mod search;
 
@@ -29,6 +30,13 @@ async fn search(
 ) -> Result<search::Found, String> {
     let superseded = search::turn(searches.0.clone());
     tauri::async_runtime::spawn_blocking(move || {
+        // The indexer covers whole drives in milliseconds. Without it, or if
+        // it fails in any way, walk the folder the user is in.
+        if !query.trim().is_empty() {
+            if let Ok(found) = indexer::ask(&query, 500) {
+                return Ok(found);
+            }
+        }
         search::search(Path::new(&path), &query, 500, superseded).map_err(|e| e.to_string())
     })
     .await

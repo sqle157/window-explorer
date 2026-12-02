@@ -5,7 +5,7 @@ import "./App.css";
 
 type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number };
 type Listing = { path: string; parent: string | null; entries: Entry[] };
-type Found = { hits: Entry[]; truncated: boolean };
+type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type RowContext = {
   selected: number;
   select: (index: number) => void;
@@ -123,6 +123,12 @@ function App() {
   }, [query, folder]);
 
   const entries = results?.hits ?? listing?.entries ?? [];
+  const notes = [
+    // Without the indexer the core walks the current folder instead of asking it.
+    results?.folderOnly && "Showing matches under this folder only",
+    // 500 is the limit the core's `search` command asks for.
+    results?.truncated && "Showing the first 500 results",
+  ].filter(Boolean);
 
   function open(entry: Entry) {
     if (entry.isDir) go(entry.path);
@@ -181,7 +187,7 @@ function App() {
         <input
           type="search"
           aria-label="Search"
-          placeholder="Search this folder"
+          placeholder="Search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           spellCheck={false}
@@ -192,10 +198,9 @@ function App() {
           {error}
         </p>
       )}
-      {(busy || results?.truncated) && (
-        // 500 is the limit the core's `search` command passes to the walk.
+      {(busy || notes.length > 0) && (
         <p role="status" className="notice">
-          {busy ? "Searching…" : "Showing the first 500 results"}
+          {busy ? "Searching…" : notes.join(". ")}
         </p>
       )}
       <TableVirtuoso

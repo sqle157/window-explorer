@@ -146,7 +146,7 @@ Conclusions:
 | 1 | Spikes: measure assumptions 6 and 7, then direct `$MFT` reading | — | done |
 | 2 | Search the current folder tree, no admin (later the fallback) | — | done: one answer per search, capped at 500 results, 150 ms after the last keystroke |
 | 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | done, see "Slice 3 measurements" |
-| 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | not started |
+| 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | done, see "Slice 4: the pipe" |
 | 5 | App starts the indexer and survives without it | 4 | not started |
 | 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
 
@@ -179,6 +179,32 @@ What this settles:
 - A query made only of path words builds every path on both drives: 3.6–5.2 s when nothing matches. Left as is, with a comment in `index.rs`; a per-folder path cache is the fix if it is ever typed in practice.
 - Not measured: memory in use.
 
+### Slice 4: the pipe (2026-12-02)
+
+`indexer serve <drive letters>` loads the index and then answers on `\\.\pipe\explorer-indexer-v1`. The core's `search` command asks it first and walks the current folder on any failure; the reply says which happened, and the UI adds "Showing matches under this folder only" for the walk.
+
+How the boundary is held:
+- A request is `{"query", "limit"}` and nothing else: frames over 4 KB, unknown fields, wrong types and non-object JSON get one error reply and a hang-up; the limit is clamped to 1000.
+- The pipe's access list names SYSTEM and the user the indexer runs as. That user gets read and write-data rights only, not the right to create another instance of the pipe; the core asks for exactly those rights. The pipe is created first-instance-only with one instance, refuses remote clients, and carries a medium integrity label so a normal-rights process can write to it.
+- The core connects with identification-only impersonation and reads at most 16 MB of reply.
+- One client at a time, one connection per query; the core serialises its own queries.
+
+Seen running (debug app at normal rights, release indexer elevated):
+
+| Check | Result |
+|---|---|
+| Normal-rights app connects to the elevated pipe | yes |
+| `notepad.exe` in the search box | 19 hits across C: in 292 ms, of which 150 ms is the typing pause |
+| `windows\system32\ notepad.exe` | `C:\Windows\System32\notepad.exe` with size and date, 262 ms |
+| A word with no match | "No results" in 231 ms (slice 2's walk from the home folder: 93 s) |
+| The `search` command alone | 54–101 ms, including one `metadata` call per hit |
+| Second `indexer serve` while one runs | refused: "Access is denied", exit 1 |
+| Indexer ended, then a search | folder walk, with the folder-only line |
+
+Known limits, left for when they are met:
+- The core does not yet check which process serves the pipe. A process that takes the name before the indexer starts could feed the app made-up paths (it could not act as the app). Slice 5 starts the indexer itself and can check.
+- No time limit on either side: an indexer that stops answering holds later searches, and a client that never reads its reply holds the pipe.
+
 ### Decisions that are expensive to reverse
 
 1. **Pipe protocol**: length-prefixed JSON frames, protocol version in the pipe name. JSON is slower than binary, which does not matter for a few hundred results per query.
@@ -194,6 +220,7 @@ What this settles:
 | Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Belongs with view options in milestone 4. |
 | Back keeps its entry when the previous folder fails to load | Today the entry is dropped before the load. Fix with tab history in milestone 3. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
+| UAC elevating with a different admin account | The pipe then belongs to that account and the app cannot connect; search falls back to the folder walk. Pass the app user's identity to the indexer if the machine is ever set up that way. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
 | Archive library choice | Milestone 6; decided against the formats actually needed. |
 | Custom copy engine | See "Expensive to reverse" 3. |

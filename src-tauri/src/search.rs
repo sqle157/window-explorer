@@ -5,10 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Found {
     pub hits: Vec<Entry>,
     /// More matched than `limit` allowed.
     pub truncated: bool,
+    /// The hits come from walking one folder tree, not from the whole-drive index.
+    pub folder_only: bool,
 }
 
 /// Takes the next turn on `latest`. The returned check says whether a later
@@ -34,7 +37,11 @@ pub fn search(
     superseded: impl Fn() -> bool,
 ) -> std::io::Result<Found> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let mut found = Found { hits: Vec::new(), truncated: false };
+    let mut found = Found {
+        hits: Vec::new(),
+        truncated: false,
+        folder_only: true,
+    };
     if words.is_empty() {
         return Ok(found);
     }
@@ -44,7 +51,11 @@ pub fn search(
     let mut pending = vec![root.clone()];
     while let Some(dir) = pending.pop() {
         if superseded() {
-            return Ok(Found { hits: Vec::new(), truncated: false });
+            return Ok(Found {
+                hits: Vec::new(),
+                truncated: false,
+                folder_only: true,
+            });
         }
         let folder = match std::fs::read_dir(&dir) {
             Ok(folder) => folder,
@@ -94,7 +105,12 @@ mod tests {
             .unwrap()
             .hits
             .into_iter()
-            .map(|e| e.path.strip_prefix(&*root.to_string_lossy()).unwrap().to_string())
+            .map(|e| {
+                e.path
+                    .strip_prefix(&*root.to_string_lossy())
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         paths.sort();
         paths
@@ -163,7 +179,15 @@ mod tests {
         let locked = root.join("locked");
         let user = std::env::var("USERNAME").unwrap();
         let icacls = |args: &[&str]| {
-            assert!(Command::new("icacls").arg(&locked).args(args).output().unwrap().status.success())
+            assert!(
+                Command::new("icacls")
+                    .arg(&locked)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
         };
         icacls(&["/deny", &format!("{user}:(RX)")]);
         let precondition = fs::read_dir(&locked).is_err();
@@ -172,7 +196,10 @@ mod tests {
         icacls(&["/remove:d", &user]);
         fs::remove_dir_all(&root).unwrap();
 
-        assert!(precondition, "the deny rule did not make the folder unreadable");
+        assert!(
+            precondition,
+            "the deny rule did not make the folder unreadable"
+        );
         assert_eq!(got.unwrap(), 1);
     }
 
