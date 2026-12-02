@@ -25,3 +25,8 @@ dist-ssr
 
 # Tool caches
 .impeccable
+
+# Claude: commit docs only
+.claude/*
+!.claude/docs/
+.codegraph/
