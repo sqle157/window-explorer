@@ -5,7 +5,13 @@ import "./App.css";
 
 type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number };
 type Listing = { path: string; parent: string | null; entries: Entry[] };
-type RowContext = { selected: number; select: (index: number) => void; open: (entry: Entry) => void };
+type Found = { hits: Entry[]; truncated: boolean };
+type RowContext = {
+  selected: number;
+  select: (index: number) => void;
+  open: (entry: Entry) => void;
+  searching: boolean;
+};
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 // ponytail: decimal units (1 kB = 1000 B), where Explorer shows binary ones.
@@ -26,11 +32,11 @@ const components: TableComponents<Entry, RowContext> = {
       onDoubleClick={() => context.open(item)}
     />
   ),
-  EmptyPlaceholder: () => (
+  EmptyPlaceholder: ({ context }) => (
     <tbody>
       <tr>
         <td colSpan={3} className="empty">
-          This folder is empty
+          {context?.searching ? "No results" : "This folder is empty"}
         </td>
       </tr>
     </tbody>
@@ -43,7 +49,13 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState(0);
   const [back, setBack] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Found | null>(null);
+  const [busy, setBusy] = useState(false);
   const latest = useRef(0);
+  const latestSearch = useRef(0);
+  // A walk may still be running in the core for the last search sent.
+  const walking = useRef(false);
   const table = useRef<TableVirtuosoHandle>(null);
 
   async function go(path: string | null, remember = true) {
@@ -57,16 +69,60 @@ function App() {
       setAddress(next.path);
       setSelected(0);
       setError(null);
+      setQuery("");
+      setResults(null);
     } catch (e) {
       if (request === latest.current) setError(String(e));
     }
+  }
+
+  function clearSearch() {
+    setQuery("");
+    setResults(null);
   }
 
   useEffect(() => {
     go(null); // once, on start
   }, []);
 
-  const entries = listing?.entries ?? [];
+  const folder = listing?.path;
+  useEffect(() => {
+    const request = ++latestSearch.current;
+    if (!folder) return;
+    if (!query.trim()) {
+      setResults(null);
+      setBusy(false);
+      setSelected(0);
+      setError(null);
+      // An empty search answers at once and makes the core drop the walk
+      // still running for the one before it.
+      if (walking.current) invoke("search", { path: folder, query: "" }).catch(() => {});
+      walking.current = false;
+      return;
+    }
+    setBusy(true);
+    // Wait for a pause in typing: each search walks the whole folder tree.
+    const timer = setTimeout(async () => {
+      walking.current = true;
+      try {
+        const found = await invoke<Found>("search", { path: folder, query });
+        if (request !== latestSearch.current) return;
+        setResults(found);
+        setSelected(0);
+        setError(null);
+        setBusy(false);
+      } catch (e) {
+        if (request !== latestSearch.current) return;
+        setError(String(e));
+        setResults(null);
+        setSelected(0);
+        setBusy(false);
+      }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [query, folder]);
+
+  const entries = results?.hits ?? listing?.entries ?? [];
 
   function open(entry: Entry) {
     if (entry.isDir) go(entry.path);
@@ -100,30 +156,46 @@ function App() {
   }
 
   return (
-    <main>
-      <form
-        className="bar"
-        onSubmit={(e) => {
-          e.preventDefault();
-          go(address);
-        }}
-      >
-        <button type="button" onClick={goBack} disabled={back.length === 0}>
-          Back
-        </button>
-        <button type="button" onClick={up} disabled={!listing?.parent}>
-          Up
-        </button>
+    <main onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
+      <div className="bar">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            go(address);
+          }}
+        >
+          <button type="button" onClick={goBack} disabled={back.length === 0}>
+            Back
+          </button>
+          <button type="button" onClick={up} disabled={!listing?.parent}>
+            Up
+          </button>
+          <input
+            aria-label="Address"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            spellCheck={false}
+          />
+        </form>
+        {/* Outside the form: a form with two text fields stops submitting on Enter. */}
         <input
-          aria-label="Address"
-          value={address}
-          onChange={(e) => setAddress(e.target.value)}
+          type="search"
+          aria-label="Search"
+          placeholder="Search this folder"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
           spellCheck={false}
         />
-      </form>
+      </div>
       {error && (
         <p role="alert" className="error">
           {error}
+        </p>
+      )}
+      {(busy || results?.truncated) && (
+        // 500 is the limit the core's `search` command passes to the walk.
+        <p role="status" className="notice">
+          {busy ? "Searching…" : "Showing the first 500 results"}
         </p>
       )}
       <TableVirtuoso
@@ -133,7 +205,7 @@ function App() {
         tabIndex={0}
         onKeyDown={onKeyDown}
         data={entries}
-        context={{ selected, select, open }}
+        context={{ selected, select, open, searching: results !== null }}
         components={components}
         fixedHeaderContent={() => (
           <tr>
@@ -144,7 +216,10 @@ function App() {
         )}
         itemContent={(_, entry) => (
           <>
-            <td className={entry.isDir ? "name dir" : "name"}>{entry.name}</td>
+            <td className={entry.isDir ? "name dir" : "name"}>
+              {entry.name}
+              {results && <span className="where">{entry.path}</span>}
+            </td>
             <td>{entry.modifiedMs ? dateFormat.format(entry.modifiedMs) : ""}</td>
             <td className="size">{entry.isDir ? "" : sizeFormat.format(entry.size)}</td>
           </>

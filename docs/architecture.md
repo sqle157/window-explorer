@@ -144,7 +144,7 @@ Conclusions:
 | # | Slice | Depends on | State |
 |---|---|---|---|
 | 1 | Spikes: measure assumptions 6 and 7, then direct `$MFT` reading | — | done |
-| 2 | Search the current folder tree, no admin (later the fallback) | — | not started |
+| 2 | Search the current folder tree, no admin (later the fallback) | — | done: one answer per search, capped at 500 results, 150 ms after the last keystroke |
 | 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | not started |
 | 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | not started |
 | 5 | App starts the indexer and survives without it | 4 | not started |

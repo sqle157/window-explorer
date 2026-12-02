@@ -3,7 +3,7 @@ pub mod search;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 
 // On a blocking thread: a dead network share can hold a folder read for tens
 // of seconds, and that must not stall the async runtime other commands share.
@@ -27,11 +27,9 @@ async fn search(
     path: String,
     query: String,
 ) -> Result<search::Found, String> {
-    let latest = searches.0.clone();
-    let mine = latest.fetch_add(1, Ordering::SeqCst) + 1;
+    let superseded = search::turn(searches.0.clone());
     tauri::async_runtime::spawn_blocking(move || {
-        search::search(Path::new(&path), &query, 500, || latest.load(Ordering::SeqCst) != mine)
-            .map_err(|e| e.to_string())
+        search::search(Path::new(&path), &query, 500, superseded).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?

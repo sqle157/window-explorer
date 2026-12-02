@@ -41,6 +41,27 @@ main {
   padding: 3px 8px;
 }
 
+.bar form {
+  display: contents;
+}
+
+.bar input[type="search"] {
+  flex: 0 1 220px;
+}
+
+.notice {
+  margin: 0;
+  padding: 4px 10px;
+  color: GrayText;
+  border-bottom: 1px solid var(--line);
+}
+
+.files .where {
+  margin-left: 10px;
+  font-weight: 400;
+  color: GrayText;
+}
+
 .error {
   margin: 0;
   padding: 6px 10px;

@@ -1,22 +1,25 @@
 # Architecture
 
 ## Overview <!-- trust: generated -->
-A Tauri 2 desktop app at skeleton stage. One door in: `src-tauri/src/main.rs` calls `explorer_lib::run()` (`src-tauri/src/lib.rs`), which starts the Tauri runtime and loads the React UI built from `src/`. The UI (`src/main.tsx` → `src/App.tsx`) renders a placeholder and calls no Rust command yet. `src-tauri/src/listing.rs` holds the first piece of core logic, `list_dir`, unimplemented and not yet registered as a command. Dependencies point one way: UI → Tauri commands → Rust core.
+A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib::run()` (`src-tauri/src/lib.rs`), which starts the Tauri runtime, registers the commands `list_dir`, `open_path` and `search`, and loads the React UI built from `src/`. The UI (`src/main.tsx` → `src/App.tsx`) is one virtualised file table with an address bar and a search box. Dependencies point one way: UI → Tauri commands → Rust core.
 
 ## Module map <!-- trust: generated -->
 | Module | What it does |
 |---|---|
 | `src-tauri/src/main.rs` | Windows entry point; calls `run()`. |
-| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; registers plugins (opener). |
-| `src-tauri/src/listing.rs` | `Entry` and `list_dir` (directory listing, folders first); `todo!()` plus its failing test. |
+| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only) and `search` (a newer search supersedes the walk of an older one). |
+| `src-tauri/src/listing.rs` | `Entry`, `resolve` (typed path made absolute) and `list_dir` (folders first, then by name). |
+| `src-tauri/src/search.rs` | `search`: walks a folder tree for names matching every word of a query, capped, skipping unreadable folders and never entering junctions. |
 | `src-tauri/build.rs` | `tauri_build::build()`. |
 | `src/main.tsx` | Mounts React into `index.html`. |
-| `src/App.tsx`, `src/App.css` | Root component and base styles (dark, Segoe UI). |
+| `src/App.tsx`, `src/App.css` | The whole UI: address bar, Back/Up, search box, file table, keyboard handling. `src/App.test.tsx` covers it against a mocked IPC. |
 | `vite.config.ts` | Vite dev server on port 1420 for Tauri. |
 
 ## Key flows <!-- trust: generated -->
 - Startup: `main.rs` → `explorer_lib::run()` → Tauri window "Explorer" → WebView2 loads `index.html` → `main.tsx` → `App`.
-- Directory listing (planned, milestone 1): UI → Tauri command → `listing::list_dir` → entries back to the UI. Not wired yet.
+- Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
+- Search: typing in the search box → 150 ms pause → `search` command with the current folder → `search::search` on a blocking thread → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
+- Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->
 Full reasoning, assumptions, failure modes, milestones and deferred items: [docs/architecture.md](../../docs/architecture.md). That file is the source of truth; this is the short log.

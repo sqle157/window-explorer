@@ -1,12 +1,21 @@
 use crate::listing::{Entry, resolve};
 use serde::Serialize;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Serialize)]
 pub struct Found {
     pub hits: Vec<Entry>,
     /// More matched than `limit` allowed.
     pub truncated: bool,
+}
+
+/// Takes the next turn on `latest`. The returned check says whether a later
+/// turn has been taken since: what `search` wants for `superseded`.
+pub fn turn(latest: Arc<AtomicU64>) -> impl Fn() -> bool {
+    let mine = latest.fetch_add(1, Ordering::SeqCst) + 1;
+    move || latest.load(Ordering::SeqCst) != mine
 }
 
 /// Files and folders under `root` whose names match `query`: case-insensitive,
@@ -203,6 +212,17 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
 
         assert!(got.hits.is_empty());
+    }
+
+    #[test]
+    fn a_later_turn_supersedes_an_earlier_one() {
+        let latest = Arc::new(AtomicU64::new(0));
+        let first = turn(latest.clone());
+        assert!(!first());
+
+        let second = turn(latest);
+        assert!(first());
+        assert!(!second());
     }
 
     #[test]

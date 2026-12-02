@@ -21,16 +21,38 @@ const disk: Record<string, unknown> = {
   "C:\\": { path: "C:\\", parent: null, entries: [dir("Users", "C:\\Users")] },
 };
 
+// What `search` answers for each query; anything else fails.
+const finds: Record<string, unknown> = {
+  rep: { hits: [file("report.txt", `${HOME}\\Docs\\report.txt`)], truncated: false },
+  re: { hits: [file("readme.md", `${HOME}\\readme.md`)], truncated: false },
+  doc: { hits: [dir("Docs", `${HOME}\\Docs`)], truncated: false },
+  many: { hits: [file("many.txt", `${HOME}\\many.txt`)], truncated: true },
+  zzz: { hits: [], truncated: false },
+  tri: {
+    hits: ["a", "b", "c"].map((n) => file(`tri-${n}.txt`, `${HOME}\\tri-${n}.txt`)),
+    truncated: false,
+  },
+};
+
 let calls: [string, unknown][];
+let queries: string[];
 // A path listed here answers only once its promise resolves: a slow folder.
 let slow: Record<string, Promise<void>>;
 
 beforeEach(() => {
   calls = [];
+  queries = [];
   slow = {};
   mockIPC(async (cmd, args) => {
     const path = (args as { path: string | null }).path;
     calls.push([cmd, path]);
+    if (cmd === "search") {
+      const query = (args as { query: string }).query;
+      queries.push(query);
+      await slow[query];
+      if (!finds[query]) throw "search failed";
+      return finds[query];
+    }
     if (cmd !== "list_dir") return;
     await slow[path ?? HOME];
     const listing = disk[path ?? HOME];
@@ -190,6 +212,142 @@ test("selection stops at the last entry, and ArrowUp moves back", async () => {
   await user.keyboard("{ArrowUp}{Enter}");
 
   await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+});
+
+test("searches the current folder as you type", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "rep");
+
+  expect(await screen.findByText("report.txt")).toBeTruthy();
+  expect(screen.getByText(`${HOME}\\Docs\\report.txt`)).toBeTruthy();
+  expect(screen.queryByText("notes.txt")).toBeNull();
+  expect(calls).toContainEqual(["search", HOME]);
+  expect(queries).toEqual(["rep"]);
+});
+
+test("says when nothing matches", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "zzz");
+
+  expect(await screen.findByText("No results")).toBeTruthy();
+});
+
+test("Escape returns to the folder", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await screen.findByText("report.txt");
+
+  await user.keyboard("{Escape}");
+
+  expect(await screen.findByText("notes.txt")).toBeTruthy();
+  expect(screen.queryByText("report.txt")).toBeNull();
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+});
+
+test("says when results are capped", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "many");
+
+  expect(await screen.findByText("Showing the first 500 results")).toBeTruthy();
+});
+
+test("says it is searching until the answer arrives", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  let release = () => {};
+  slow["rep"] = new Promise((r) => (release = r));
+
+  await user.type(screen.getByLabelText("Search"), "rep");
+
+  expect((await screen.findByRole("status")).textContent).toBe("Searching…");
+  release();
+  await screen.findByText("report.txt");
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+test("an older search does not replace a newer one", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  let release = () => {};
+  slow["re"] = new Promise((r) => (release = r));
+
+  await user.type(screen.getByLabelText("Search"), "re");
+  await waitFor(() => expect(queries).toEqual(["re"]));
+  await user.type(screen.getByLabelText("Search"), "p");
+  await screen.findByText("report.txt");
+  release();
+  await new Promise((r) => setTimeout(r, 20));
+
+  expect(screen.getByText("report.txt")).toBeTruthy();
+  expect(screen.queryByText("readme.md")).toBeNull();
+});
+
+test("opening a folder from results leaves search", async () => {
+  const user = start();
+  await screen.findByText("notes.txt");
+  await user.type(screen.getByLabelText("Search"), "doc");
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+
+  await user.dblClick(screen.getByText("Docs"));
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("");
+  expect(await screen.findByText("This folder is empty")).toBeTruthy();
+});
+
+test("shows an error when the search fails", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "boom");
+
+  expect((await screen.findByRole("alert")).textContent).toContain("search failed");
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+});
+
+test("leaving search puts the selection back on the first entry", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await screen.findByText("tri-c.txt");
+  screen.getByLabelText("Files").focus();
+
+  await user.keyboard("{ArrowDown}{ArrowDown}{Escape}");
+  await screen.findByText("notes.txt");
+  await user.keyboard("{Enter}");
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+});
+
+test("a failed search does not leave the previous results up", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await screen.findByText("report.txt");
+
+  await user.type(screen.getByLabelText("Search"), "x");
+
+  expect((await screen.findByRole("alert")).textContent).toContain("search failed");
+  expect(screen.queryByText("report.txt")).toBeNull();
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+});
+
+test("leaving search clears its error", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "boom");
+  await screen.findByRole("alert");
+
+  await user.keyboard("{Escape}");
+
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
 test("moves selection with the keyboard", async () => {
