@@ -277,6 +277,73 @@ Milestone 2 is complete with this slice.
 2. **How admin rights are obtained**: the core starts the indexer through the shell's "run as administrator" path; the indexer exits with the app. One prompt per launch; a service removes it and is deferred.
 3. **What the elevated process accepts**: search text and a result limit, nothing else. Pipe restricted to the current user and created first-instance only, every frame size-capped and validated, and the core checks the pipe's server is the process it started.
 
+## Milestone 3: file operations, tabs, dual pane
+
+Done when: in the running app you can delete, rename, copy and move files with the shell's own progress and conflict dialogs, work in several tabs and two panes, see a folder update when something else changes it, and get the same tabs back after a restart.
+
+Out of scope: drag-and-drop (in or out), permanent delete (Shift+Delete), undo inside the app (the shell's Ctrl+Z in Explorer still undoes), a copy queue, context menus, more than two panes, tabs torn off into windows.
+
+Assumed, not asked:
+- Copy, cut and paste use the Windows clipboard (a file list), so files copied here paste in Explorer and the other way round.
+- Tabs belong to a pane; each pane has its own row of tabs.
+- Session restore brings back folders and the active tab, not selection, scroll position or search text.
+
+### Decisions that are expensive to reverse
+
+1. **File operations run in the core, through the shell's `IFileOperation`, on a thread of their own.** Never in the indexer. Trade-off: the shell's dialogs and Recycle Bin for free, no queue or pause of our own (assumption 9; slice 1 settles it).
+2. **The session file**: versioned JSON in the app's config folder. A file that is missing, unreadable or of an unknown version starts an empty session; it is never repaired in place. Its own slice, because it is the first format this app persists.
+
+Everything else (where tab state lives, key bindings, the pane layout) is decided inside its slice and cheap to change.
+
+### Slices
+
+| # | Slice | Depends on | Status |
+|---|---|---|---|
+| 1 | Delete to the Recycle Bin | — | next |
+| 2 | Rename in place, new folder | 1 | |
+| 3 | Selecting several entries | 1 | |
+| 4 | Copy, cut, paste | 1, 3 | |
+| 5 | A folder changed from outside refreshes | — | |
+| 6 | Tabs | — | |
+| 7 | Two panes | 6 | |
+| 8 | Session restore, one app instance | 6, 7 | |
+
+Slice 1 comes first because it carries the one unknown: driving `IFileOperation` (COM, its own thread, its own dialogs) from a Tauri command. If that cannot be made to work, or its dialogs cannot be parented to the app's window, slices 2 and 4 are re-planned around another API before anything is built on it.
+
+**1. Delete to the Recycle Bin** — Delete key on the selected entry → `delete` command → `IFileOperation` with the recycle flag → the folder is listed again.
+- Given a file is selected, when Delete is pressed, then it is gone from the list and is in the Recycle Bin.
+- Given a folder with contents is selected, when Delete is pressed, then the folder is gone and can be restored whole.
+- Given the shell asks for confirmation and the user answers No, then nothing is removed and no error is shown.
+- Given the file is open in another program, when Delete is pressed, then the file stays and the reason reaches the UI.
+- Given a path that is not absolute or does not exist, when the command is called, then it is refused before the shell is asked.
+- Given search results are showing, when Delete is pressed on a hit, then that file is deleted and the hit leaves the list.
+
+**2. Rename in place, new folder** — F2 turns the name into a text field; Ctrl+Shift+N makes a folder and starts renaming it.
+- Given a file is selected, when F2, a new name and Enter, then the list shows the new name, still selected.
+- Given a rename is being typed, when Escape, then nothing changes.
+- Given the new name is taken, or holds `\ / : * ? " < > |`, or is empty, then the file keeps its name and the reason is shown.
+- Given Ctrl+Shift+N, then "New folder" exists, is selected and is being renamed; a second one gets a different name.
+
+**3. Selecting several entries** — Ctrl+click, Shift+click, Shift+arrows, Ctrl+A; Delete acts on all of them in one shell operation.
+- Given three entries, when the first is clicked and the third Shift+clicked, then all three are selected.
+- Given a selection, when another entry is Ctrl+clicked, then it joins; Ctrl+clicked again, it leaves.
+- Given a selection of several, when a plain arrow key is pressed, then only the entry moved to is selected.
+- Given five selected entries, when Delete is pressed, then one confirmation covers all five.
+
+**4. Copy, cut, paste** — Ctrl+C / Ctrl+X put the selection on the Windows clipboard; Ctrl+V pastes into the current folder through the shell.
+- Given files copied here, when pasted into another folder, then copies exist in both.
+- Given files cut here, when pasted, then they exist only in the target.
+- Given a name already exists in the target, then the shell's conflict dialog decides, and Cancel changes nothing.
+- Given files copied in Explorer, when pasted here, then they arrive; and the other way round.
+- Given the clipboard holds text, when Ctrl+V is pressed, then nothing happens.
+- Given a folder pasted into itself, then it is refused with the shell's message.
+
+**5–8, one line each until they are next:**
+- **5. Refresh on outside change** — a file made, renamed or removed by another program shows in the open folder within about a second (`notify` on the folders on screen only); F5 lists again; a watched folder that disappears moves the view to its parent.
+- **6. Tabs** — Ctrl+T, Ctrl+W, Ctrl+Tab; each tab keeps its own folder, history, selection and search; closing the last tab leaves one fresh tab. Fixes "Back keeps its entry when the previous folder fails to load".
+- **7. Two panes** — a second pane beside the first, each with its tabs; Tab switches the active pane; copy and move to the other pane's folder with one key.
+- **8. Session restore, one app instance** — the session file (decision 2) written on change and read at start; a folder that no longer exists opens its nearest existing parent; starting the app a second time brings the first window forward instead.
+
 ## Deferred
 
 | Deferred | What would resolve it |
@@ -284,13 +351,14 @@ Milestone 2 is complete with this slice.
 | Streaming a folder listing in chunks | A real folder taking visibly long to appear; 100k files loads in ~0.3–0.7 s without it. |
 | File names that are not valid UTF-16 (unpaired surrogates) | They list with a replacement character and cannot be opened. Fix by passing paths as UTF-16 units when one is actually met. |
 | Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Belongs with view options in milestone 4. |
-| Back keeps its entry when the previous folder fails to load | Today the entry is dropped before the load. Fix with tab history in milestone 3. |
+| Back keeps its entry when the previous folder fails to load | Today the entry is dropped before the load. Fixed in milestone 3, slice 6 (tabs). |
 | Telling the user a drive is not followed (no change journal) | Needs a field in the pipe reply and a line in the UI. Worth it once someone is surprised by a stale drive; on this machine that is D:. |
 | Exact hard links during loading, double renames, reclaiming removed names | See slice 6's known limits; each has its fix named in a `ponytail:` comment in `indexer/src/index.rs`. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
 | UAC elevating with a different admin account | The pipe then belongs to that account and the app cannot connect; search falls back to the folder walk. Pass the app user's identity to the indexer if the machine is ever set up that way. |
 | Indexer installed where only admins can write (`Program Files`) | Needed before the app is trusted with daily use outside this repo: today a replaced `indexer.exe` would be elevated by the next accepted prompt. Comes with the installer. |
-| One app instance; restarting a dead indexer | Tabs in milestone 3 bring single-instance handling; a restart needs a button, since it means a new prompt. |
+| One app instance; restarting a dead indexer | One instance comes with milestone 3, slice 8; a restart needs a button, since it means a new prompt. |
+| Drag-and-drop, permanent delete, in-app undo, context menus | Cut from milestone 3. Drag-and-drop is the first one a daily driver will miss; it gets its own slice after the eight. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
 | Archive library choice | Milestone 6; decided against the formats actually needed. |
 | Custom copy engine | See "Expensive to reverse" 3. |
