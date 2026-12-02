@@ -147,7 +147,7 @@ Conclusions:
 | 2 | Search the current folder tree, no admin (later the fallback) | — | done: one answer per search, capped at 500 results, 150 ms after the last keystroke |
 | 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | done, see "Slice 3 measurements" |
 | 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | done, see "Slice 4: the pipe" |
-| 5 | App starts the indexer and survives without it | 4 | in progress: built and reviewed, the declined prompt not yet seen running; see "Slice 5: starting the indexer" |
+| 5 | App starts the indexer and survives without it | 4 | done, see "Slice 5: starting the indexer" |
 | 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
 
 Slice 3 parser scenarios, each testable on record bytes without admin rights: a record with a Win32 name is indexed under its parent; a DOS-only short name is skipped in favour of the long one; a name held in an extension record is attributed to its base record; a record failing its fixup check is skipped, not trusted; a free record is skipped; data runs with negative offsets resolve to the right clusters; a `$MFT` whose own extents overflow record 0 is reported as unsupported instead of indexing half the disk.
@@ -221,7 +221,7 @@ Seen running (debug app, release indexer):
 | Prompt accepted | indexed answers 19 s after launch, most of it the prompt waiting to be answered; loading itself is 4–5 s |
 | App ended | the indexer was gone within 0.6 s |
 | A normal-rights process already holding the pipe name, answering with a made-up path | it saw 3 connections and 0 bytes; the app showed folder-walk results only; the real indexer started, could not take the name and exited |
-| Prompt declined | not run: the prompt was accepted both times it was tried |
+| Prompt declined | no indexer started, no error shown; the app kept running and search walked the folder with the folder-only line |
 
 Known limits:
 - A second copy of the app prompts again; its indexer cannot take the pipe name, so that copy walks folders.
