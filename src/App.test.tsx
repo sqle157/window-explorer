@@ -443,6 +443,37 @@ test("Delete pressed again while a delete is running sends nothing more", async 
   expect(calls.filter(([cmd]) => cmd === "delete")).toHaveLength(1);
 });
 
+test("a folder still loading when a delete finishes is opened all the same", async () => {
+  let arrive = () => {};
+  slow[`${HOME}\\Docs`] = new Promise((resolve) => (arrive = resolve));
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await user.click(screen.getByText("notes.txt"));
+
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+  arrive();
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(screen.getByText("This folder is empty")).toBeTruthy();
+});
+
+test("Delete pressed again while the folder is being listed again sends nothing more", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  let arrive = () => {};
+  slow[HOME] = new Promise((resolve) => (arrive = resolve));
+
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(calls).toContainEqual(["list_dir", HOME]));
+  await user.keyboard("{Delete}");
+  arrive();
+
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+  expect(calls.filter(([cmd]) => cmd === "delete")).toHaveLength(1);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 test("after a delete the selection stays on the same row", async () => {
   const user = start();
   await screen.findByText("Docs");

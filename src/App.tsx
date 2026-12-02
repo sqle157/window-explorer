@@ -158,17 +158,19 @@ function App() {
       setError(null);
     } catch (e) {
       setError(String(e));
-    } finally {
-      removing.current = false;
     }
-    // Another folder was opened since: it is listed already, or about to be.
-    if (before !== latest.current || !listing) return;
-    const request = ++latest.current;
     try {
+      // Another folder was asked for since: it is listed already, or about to be.
+      if (before !== latest.current || !listing) return;
       const next = await invoke<Listing>("list_dir", { path: listing.path });
-      if (request === latest.current) setListing(next);
+      // Only over the folder it is a fresh copy of. `latest` is left alone,
+      // so a folder still loading from before the delete arrives as asked.
+      if (before === latest.current) setListing((l) => (l?.path === next.path ? next : l));
     } catch (e) {
-      if (request === latest.current) setError(String(e));
+      if (before === latest.current) setError(String(e));
+    } finally {
+      // Not before the fresh list is in: until then the deleted row is still shown.
+      removing.current = false;
     }
   }
 

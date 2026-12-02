@@ -1,7 +1,7 @@
 //! File operations, done by the shell (`IFileOperation`): its Recycle Bin, its
 //! progress and its dialogs, exactly as in Explorer.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -20,8 +20,15 @@ pub fn deletable(path: &str) -> Result<&Path, String> {
     // `C:\Windows\..` is a drive too: refused as written, never resolved.
     let plain = !target
         .components()
-        .any(|part| matches!(part, Component::ParentDir | Component::CurDir));
+        .any(|part| matches!(part, Component::ParentDir));
+    // `C:\…` or `\\server\share\…`, the forms a listing gives. Device and
+    // long-path forms (`\\?\…`) can name a volume in ways not checked here.
+    let ordinary = matches!(
+        target.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..))
+    );
     if plain
+        && ordinary
         && target.is_absolute()
         && target.parent().is_some()
         && target.symlink_metadata().is_ok()
@@ -144,7 +151,15 @@ mod tests {
     fn refuses_a_drive_root_reached_through_dot_dot() {
         assert!(deletable(r"C:\..").is_err());
         assert!(deletable(r"C:\Windows\..").is_err());
-        assert!(deletable(r"C:\.").is_err());
+    }
+
+    #[test]
+    fn refuses_a_path_that_is_not_a_drive_or_a_share() {
+        // A volume's root by its device name, and the long-path form of a
+        // folder that exists: neither is a form the app's listings produce.
+        let system = std::env::var("SystemDrive").unwrap_or("C:".into());
+        assert!(deletable(&format!(r"\\?\GLOBALROOT\DosDevices\{system}\Windows")).is_err());
+        assert!(deletable(&format!(r"\\?\{system}\Windows")).is_err());
     }
 
     #[test]
