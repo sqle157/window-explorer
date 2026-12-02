@@ -1,15 +1,16 @@
 //! Query-only file name index. It reads NTFS volumes and answers "which paths
 //! match this text"; it never opens, writes, deletes or runs a file for anyone.
 //!
-//! Usage: indexer serve <drive letters>
+//! Usage: indexer serve <app process id> [drive letters]
 //!        indexer <drive letters> <limit> <query>...
-//! Example: indexer serve CD
+//! Example: indexer serve 1234
 //!          indexer CD 500 "annual report" "papers\ .pdf"
 
 mod index;
 mod record;
 mod serve;
 mod volume;
+mod watch;
 
 use index::Index;
 use std::io::Write;
@@ -100,27 +101,99 @@ fn print(indexes: &[Index], limit: usize, queries: &[String]) {
     }
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Mode {
+    /// Answer on the pipe until process `app` ends. No drives means every fixed one.
+    Serve { app: u32, drives: Option<String> },
+    /// Answer the queries that follow on standard output.
+    Print { drives: String, limit: usize },
+}
+
+fn parse(words: &[&str]) -> Option<Mode> {
+    let drives = |letters: &str| letters.to_string();
+    Some(match *words {
+        ["serve", app] => Mode::Serve {
+            app: app.parse().ok()?,
+            drives: None,
+        },
+        ["serve", app, letters] => Mode::Serve {
+            app: app.parse().ok()?,
+            drives: Some(drives(letters)),
+        },
+        [letters, limit, _, ..] => Mode::Print {
+            drives: drives(letters),
+            limit: limit.parse().ok()?,
+        },
+        _ => return None,
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (drives, limit) = match words[..] {
-        ["serve", drives] => (drives, None),
-        [drives, limit, _, ..] if limit.parse::<usize>().is_ok() => (drives, limit.parse().ok()),
-        _ => {
-            eprintln!("usage: indexer serve <drive letters>");
-            eprintln!("       indexer <drive letters> <limit> <query>...");
-            return ExitCode::from(2);
-        }
+    let Some(mode) = parse(&words) else {
+        eprintln!("usage: indexer serve <app process id> [drive letters]");
+        eprintln!("       indexer <drive letters> <limit> <query>...");
+        return ExitCode::from(2);
     };
-    let indexes = load(drives);
-    if indexes.is_empty() {
-        return ExitCode::FAILURE;
-    }
-    match limit {
-        None => serve(&indexes),
-        Some(limit) => {
+    match mode {
+        Mode::Serve { app, drives } => {
+            // From the first moment, loading included: an indexer whose app
+            // has gone has nobody to answer.
+            std::thread::spawn(move || {
+                watch::until_gone(app);
+                std::process::exit(0);
+            });
+            let drives = drives.unwrap_or_else(|| volume::fixed_drives().into_iter().collect());
+            let indexes = load(&drives);
+            if indexes.is_empty() {
+                return ExitCode::FAILURE;
+            }
+            serve(&indexes)
+        }
+        Mode::Print { drives, limit } => {
+            let indexes = load(&drives);
+            if indexes.is_empty() {
+                return ExitCode::FAILURE;
+            }
             print(&indexes, limit, &args[2..]);
             ExitCode::SUCCESS
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_takes_the_app_to_watch_and_optional_drives() {
+        let serve = |app, drives: Option<&str>| {
+            Some(Mode::Serve {
+                app,
+                drives: drives.map(String::from),
+            })
+        };
+        assert_eq!(parse(&["serve", "1234"]), serve(1234, None));
+        assert_eq!(parse(&["serve", "1234", "CD"]), serve(1234, Some("CD")));
+
+        for bad in [&["serve"][..], &["serve", "x"], &["serve", "CD"], &["serve", "-1"], &[]] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_print_mode_still_reads_its_arguments() {
+        let print = Some(Mode::Print {
+            drives: "CD".into(),
+            limit: 500,
+        });
+        assert_eq!(parse(&["CD", "500", "report"]), print);
+        assert_eq!(parse(&["CD", "500", "annual report", "papers"]), print);
+
+        for bad in [&["CD", "500"][..], &["CD", "many", "report"], &["CD"]] {
+            assert_eq!(parse(bad), None, "{bad:?}");
         }
     }
 }

@@ -7,6 +7,7 @@ use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Ioctl::{FSCTL_GET_NTFS_VOLUME_DATA, NTFS_VOLUME_DATA_BUFFER};
 
@@ -129,4 +130,35 @@ pub fn load(drive: char) -> Result<Index, String> {
         }
     }
     Ok(index)
+}
+
+/// The letters of the drives that are fixed disks: not removable, network or optical.
+pub fn fixed_drives() -> Vec<char> {
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: no arguments; the result is a bit per drive letter, A first.
+    let present = unsafe { GetLogicalDrives() };
+    ('A'..='Z')
+        .enumerate()
+        .filter(|&(bit, letter)| {
+            let root = [letter as u16, ':' as u16, '\\' as u16, 0];
+            // SAFETY: `root` is a NUL-terminated string that outlives the call.
+            present >> bit & 1 == 1 && unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_FIXED
+        })
+        .map(|(_, letter)| letter)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_drives_include_the_system_drive() {
+        let system = std::env::var("SystemDrive").unwrap().chars().next().unwrap();
+
+        let drives = fixed_drives();
+
+        assert!(drives.contains(&system.to_ascii_uppercase()), "{drives:?}");
+        assert!(drives.iter().all(char::is_ascii_uppercase), "{drives:?}");
+    }
 }
