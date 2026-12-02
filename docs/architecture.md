@@ -24,8 +24,8 @@ Cloud drives, FTP, MTP phones, Git integration, file tagging, content (full-text
 | 3 | Delete goes to the Recycle Bin; permanent delete only on Shift+Delete with a confirm | assumed |
 | 4 | No network calls, no telemetry, no auto-update | assumed |
 | 5 | English UI, dark theme first | assumed |
-| 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | spike it (milestone 2, first task) |
-| 7 | A linear scan over ~2M in-memory filenames answers a query in under 50 ms, so no index structure is needed | spike it (same spike) |
+| 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | measured 2026-12-02, **does not hold**: C: (2.20M entries) 20.8 s cold, 6.9–7.8 s warm; D: (2.23M entries) 35.3 s cold, 5.0–5.5 s warm. See "Search spike". |
+| 7 | A linear scan over ~2M in-memory filenames answers a query in under 50 ms, so no index structure is needed | measured 2026-12-02, holds with a result cap: a word scans in 3–13 ms per drive on one thread (1.5–4 ms across cores). Only a one-letter query is slow (39–80 ms), and that time is collecting 4M matches, which a cap removes. |
 | 8 | A virtualised list in WebView2 scrolls a 100k-entry folder smoothly | measured 2026-12-02, holds: 100k files, release build — scrolling 8.3 ms median / 12 ms worst frame with 23 rows in the DOM; folder load 330–680 ms from request to first rows (one JSON response). Debug builds take ~1.5 s for the same load. |
 | 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | assumed |
 
@@ -93,6 +93,48 @@ One Rust crate (`src-tauri`) for now. The indexer becomes a second binary in the
 4. **Views** — grid and Miller columns, shell icons and thumbnails.
 5. **Preview** — pane and Spacebar Quick Look (images, video, PDF through WebView2; code through shiki).
 6. **Extras** — archives as folders, launcher hotkey, Win+E takeover.
+
+## Milestone 2: instant search
+
+Done-state: typing in the search box shows matches from every NTFS drive within a keystroke's delay, results stay correct as files change, and with admin rights declined the same box searches the current folder tree.
+
+A query is a case-insensitive substring of the file name; several words must all match; a word containing `\` matches the full path. Results replace the folder listing; Esc returns to the folder.
+
+### Search spike (2026-12-02)
+
+Throwaway program, release build, run elevated on this machine (22 cores, two NVMe NTFS volumes, 4.4M entries in total).
+
+| Measure | C: | D: |
+|---|---|---|
+| Entries (folders) | 2,195,519 (421,649) | 2,229,054 (178,371) |
+| Enumerate, first run | 20.8 s | 35.3 s |
+| Enumerate, repeat runs | 6.9–7.8 s | 5.0–5.5 s |
+| Index in memory (two name arenas, records, id order) | 189 MB | 168 MB |
+| Scan for a word, one thread, worst of 20 | 13.6 ms | 6.5 ms |
+| Scan for a word, all cores, worst of 20 | 5.8 ms | 2.5 ms |
+| Scan for one letter (4M matches, no cap) | 80 ms | 50 ms |
+| Rebuild 200 full paths from parent links | 1.0 ms | 0.9 ms |
+
+Conclusions:
+- Scanning is not the problem. No index structure is needed; cap the results and stop early.
+- Enumeration is the problem. A cold first run of 20–35 s per drive is too slow to repeat on every launch. Something must change: read `$MFT` directly, persist the index and catch up from the USN journal, or keep the indexer alive across launches.
+- Memory is about 80 MB per million entries as measured; a single name arena with case-insensitive matching would roughly halve the name share.
+
+### Slices
+
+| # | Slice | Depends on | State |
+|---|---|---|---|
+| 1 | Spike: measure assumptions 6 and 7 | — | done |
+| 2 | Search the current folder tree, no admin (later the fallback) | — | not started |
+| 3 | Indexer answers queries over the pipe | 1, 2 | re-plan pending: how the index gets built fast |
+| 4 | App starts the indexer and survives without it | 3 | not started |
+| 5 | Index follows the disk (USN journal) | 3 | re-plan pending with slice 3 |
+
+### Decisions that are expensive to reverse
+
+1. **Pipe protocol**: length-prefixed JSON frames, protocol version in the pipe name. JSON is slower than binary, which does not matter for a few hundred results per query.
+2. **How admin rights are obtained**: the core starts the indexer through the shell's "run as administrator" path; the indexer exits with the app. One prompt per launch; a service removes it and is deferred.
+3. **What the elevated process accepts**: search text and a result limit, nothing else. Pipe restricted to the current user and created first-instance only, every frame size-capped and validated, and the core checks the pipe's server is the process it started.
 
 ## Deferred
 
