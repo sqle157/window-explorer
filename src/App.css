@@ -1,8 +1,108 @@
 :root {
   color-scheme: dark;
-  font: 14px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif;
+  font: 13px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif;
+  --line: color-mix(in srgb, CanvasText 14%, Canvas);
+  --hover: color-mix(in srgb, CanvasText 6%, Canvas);
+  --selected: color-mix(in srgb, Highlight 35%, Canvas);
+}
+
+html,
+body,
+#root {
+  height: 100%;
 }
 
 body {
   margin: 0;
+  overflow: hidden;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.bar {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bar input {
+  flex: 1;
+  min-width: 0;
+}
+
+.bar button,
+.bar input {
+  font: inherit;
+  padding: 3px 8px;
+}
+
+.error {
+  margin: 0;
+  padding: 6px 10px;
+  background: color-mix(in srgb, red 25%, Canvas);
+}
+
+.files {
+  flex: 1;
+}
+
+.files:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: -2px;
+}
+
+.files table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.files th {
+  text-align: left;
+  font-weight: 400;
+  padding: 4px 10px;
+  background: Canvas;
+  border-bottom: 1px solid var(--line);
+  color: GrayText;
+}
+
+.files td {
+  padding: 4px 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: default;
+  user-select: none;
+}
+
+.files th:nth-child(2) {
+  width: 150px;
+}
+
+.files .size {
+  width: 90px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.files tbody tr:hover {
+  background: var(--hover);
+}
+
+.files tr.selected {
+  background: var(--selected);
+}
+
+.files .dir {
+  font-weight: 600;
+}
+
+.files .empty {
+  padding: 24px 10px;
+  color: GrayText;
 }
