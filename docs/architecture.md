@@ -24,7 +24,7 @@ Cloud drives, FTP, MTP phones, Git integration, file tagging, content (full-text
 | 3 | Delete goes to the Recycle Bin; permanent delete only on Shift+Delete with a confirm | assumed |
 | 4 | No network calls, no telemetry, no auto-update | assumed |
 | 5 | English UI, dark theme first | assumed |
-| 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | measured 2026-12-02, **does not hold**: C: (2.20M entries) 20.8 s cold, 6.9–7.8 s warm; D: (2.23M entries) 35.3 s cold, 5.0–5.5 s warm. See "Search spike". |
+| 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | measured 2026-12-02, **does not hold**: C: (2.20M entries) 20.8 s cold, 6.9–7.8 s warm; D: (2.23M entries) 35.3 s cold, 5.0–5.5 s warm. Reading `$MFT` directly takes 2.8–4.1 s per drive cold, so a parser is needed after all. See "Search spike". |
 | 7 | A linear scan over ~2M in-memory filenames answers a query in under 50 ms, so no index structure is needed | measured 2026-12-02, holds with a result cap: a word scans in 3–13 ms per drive on one thread (1.5–4 ms across cores). Only a one-letter query is slow (39–80 ms), and that time is collecting 4M matches, which a cap removes. |
 | 8 | A virtualised list in WebView2 scrolls a 100k-entry folder smoothly | measured 2026-12-02, holds: 100k files, release build — scrolling 8.3 ms median / 12 ms worst frame with 23 rows in the DOM; folder load 330–680 ms from request to first rows (one JSON response). Debug builds take ~1.5 s for the same load. |
 | 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | assumed |
@@ -117,18 +117,40 @@ Throwaway program, release build, run elevated on this machine (22 cores, two NV
 
 Conclusions:
 - Scanning is not the problem. No index structure is needed; cap the results and stop early.
-- Enumeration is the problem. A cold first run of 20–35 s per drive is too slow to repeat on every launch. Something must change: read `$MFT` directly, persist the index and catch up from the USN journal, or keep the indexer alive across launches.
+- Enumeration through `FSCTL_ENUM_USN_DATA` is the problem. A cold first run of 20–35 s per drive is too slow to repeat on every launch.
 - Memory is about 80 MB per million entries as measured; a single name arena with case-insensitive matching would roughly halve the name share.
+
+### Second spike: reading `$MFT` directly (2026-12-02)
+
+Same machine, release build, elevated. The volume is opened unbuffered, so every pass pays real disk time and the numbers stand for a cold start. Record 0 gives the table's extents; the table is read in 8 MB chunks and each 1 KB record is parsed on one thread.
+
+| Measure | C: | D: |
+|---|---|---|
+| `$MFT` size (extents) | 2,315 MB (10) | 3,308 MB (14) |
+| Read + parse, three passes | 2.75–3.00 s | 3.82–4.07 s |
+| of which reading | 2.0 s | 3.2 s |
+| of which parsing (one thread) | 0.8–1.0 s | 0.6–0.8 s |
+| Entries found | 2,137,065 | 2,115,640 |
+| Index in memory (one name arena, arrays by record number) | 79 MB | 70 MB |
+
+Conclusions:
+- Direct reading is 7–9 times faster than the enumeration ioctl from cold and stays under the ~5 s threshold on both drives. Reading two drives in parallel and parsing on more than one thread would shorten it further; neither was measured.
+- The spike found 3–5% fewer entries than the ioctl (58k on C:, 113k on D:). It ignores extension records, where a file with many attributes keeps its name. The real parser must follow them; that fix is known but not measured.
+- Record number is the array index, so parent lookups need no sort and no map.
+- Proposed: the indexer reads `$MFT` directly and keeps no state between launches. A persisted index and a long-lived indexer stay deferred. The cost is owning an NTFS record parser (update-sequence fixups, data runs, `$FILE_NAME` attributes, extension records).
 
 ### Slices
 
 | # | Slice | Depends on | State |
 |---|---|---|---|
-| 1 | Spike: measure assumptions 6 and 7 | — | done |
+| 1 | Spikes: measure assumptions 6 and 7, then direct `$MFT` reading | — | done |
 | 2 | Search the current folder tree, no admin (later the fallback) | — | not started |
-| 3 | Indexer answers queries over the pipe | 1, 2 | re-plan pending: how the index gets built fast |
-| 4 | App starts the indexer and survives without it | 3 | not started |
-| 5 | Index follows the disk (USN journal) | 3 | re-plan pending with slice 3 |
+| 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | not started |
+| 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | not started |
+| 5 | App starts the indexer and survives without it | 4 | not started |
+| 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
+
+Slice 3 parser scenarios, each testable on record bytes without admin rights: a record with a Win32 name is indexed under its parent; a DOS-only short name is skipped in favour of the long one; a name held in an extension record is attributed to its base record; a record failing its fixup check is skipped, not trusted; a free record is skipped; data runs with negative offsets resolve to the right clusters; a `$MFT` whose own extents overflow record 0 is reported as unsupported instead of indexing half the disk.
 
 ### Decisions that are expensive to reverse
 
