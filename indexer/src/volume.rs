@@ -154,7 +154,11 @@ mod tests {
 
     #[test]
     fn fixed_drives_include_the_system_drive() {
-        let system = std::env::var("SystemDrive").unwrap().chars().next().unwrap();
+        let system = std::env::var("SystemDrive")
+            .unwrap()
+            .chars()
+            .next()
+            .unwrap();
 
         let drives = fixed_drives();
 

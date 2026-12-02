@@ -12,12 +12,13 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows_sys::Win32::System::Threading::GetProcessId;
 use windows_sys::Win32::UI::Shell::{
-    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
 };
-use std::time::UNIX_EPOCH;
 
 /// Must match the indexer's: the protocol version is part of the name.
 const PIPE: &str = r"\\.\pipe\explorer-indexer-v1";
@@ -180,8 +181,9 @@ pub fn start() {
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
     // Hand back the process, and finish before returning: this thread has no
-    // message loop for the shell to finish on later.
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    // message loop for the shell to finish on later. No error box from the
+    // shell either: an indexer that cannot be started is not worth a dialog.
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
     info.lpParameters = arguments.as_ptr();
@@ -310,7 +312,9 @@ mod tests {
             hit(r"q:\d.txt"),
             hit(r"Q:\e.txt"),
         ];
-        let mut wire = wire(frame(&json!({ "hits": hits, "truncated": false }).to_string()));
+        let mut wire = wire(frame(
+            &json!({ "hits": hits, "truncated": false }).to_string(),
+        ));
 
         let found = exchange(&mut wire, "x", 2).unwrap();
 
@@ -427,7 +431,8 @@ mod tests {
     #[test]
     fn asks_a_pipe_served_by_the_indexer_it_started() {
         let (name, mut pipe) = serve("mine");
-        let reply = json!({ "hits": [{ "path": r"Q:\a.txt", "isDir": false }], "truncated": false });
+        let reply =
+            json!({ "hits": [{ "path": r"Q:\a.txt", "isDir": false }], "truncated": false });
 
         let found = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -446,13 +451,25 @@ mod tests {
 
     #[test]
     fn refuses_a_pipe_served_by_another_process() {
-        let (name, pipe) = serve("theirs");
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
+        let (name, mut pipe) = serve("theirs");
 
-        let refused = ask_at(&name, Some(std::process::id() + 4), "secret words", 500);
+        let (refused, received) = std::thread::scope(|scope| {
+            // Takes whatever the client sends first, then hangs up: a client
+            // that did send its query fails here instead of waiting forever.
+            let server = scope.spawn(move || {
+                // SAFETY: the handle is `pipe`'s, open here, opened for blocking use.
+                unsafe { ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) };
+                pipe.read(&mut [0u8; 4]).unwrap_or(0)
+            });
+            let refused = ask_at(&name, Some(std::process::id() + 4), "secret words", 500);
+            (refused, server.join().unwrap())
+        });
 
         assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
         // Not one byte of the query reached whoever holds the name.
-        assert_eq!(sent(pipe), b"");
+        assert_eq!(received, 0);
     }
 
     #[test]
@@ -463,7 +480,12 @@ mod tests {
 
         assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotFound);
         // The pipe was not even opened: a client can still take its one instance.
-        drop(OpenOptions::new().access_mode(READ_AND_WRITE_DATA).open(&name).unwrap());
+        drop(
+            OpenOptions::new()
+                .access_mode(READ_AND_WRITE_DATA)
+                .open(&name)
+                .unwrap(),
+        );
         assert_eq!(sent(pipe), b"");
     }
 

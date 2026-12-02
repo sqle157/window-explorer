@@ -147,7 +147,7 @@ Conclusions:
 | 2 | Search the current folder tree, no admin (later the fallback) | — | done: one answer per search, capped at 500 results, 150 ms after the last keystroke |
 | 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | done, see "Slice 3 measurements" |
 | 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | done, see "Slice 4: the pipe" |
-| 5 | App starts the indexer and survives without it | 4 | done except the declined prompt, see "Slice 5: starting the indexer" |
+| 5 | App starts the indexer and survives without it | 4 | in progress: built and reviewed, the declined prompt not yet seen running; see "Slice 5: starting the indexer" |
 | 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
 
 Slice 3 parser scenarios, each testable on record bytes without admin rights: a record with a Win32 name is indexed under its parent; a DOS-only short name is skipped in favour of the long one; a name held in an extension record is attributed to its base record; a record failing its fixup check is skipped, not trusted; a free record is skipped; data runs with negative offsets resolve to the right clusters; a `$MFT` whose own extents overflow record 0 is reported as unsupported instead of indexing half the disk.

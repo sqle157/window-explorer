@@ -178,7 +178,13 @@ mod tests {
         assert_eq!(parse(&["serve", "1234"]), serve(1234, None));
         assert_eq!(parse(&["serve", "1234", "CD"]), serve(1234, Some("CD")));
 
-        for bad in [&["serve"][..], &["serve", "x"], &["serve", "CD"], &["serve", "-1"], &[]] {
+        for bad in [
+            &["serve"][..],
+            &["serve", "x"],
+            &["serve", "CD"],
+            &["serve", "-1"],
+            &[],
+        ] {
             assert_eq!(parse(bad), None, "{bad:?}");
         }
     }
