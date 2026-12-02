@@ -27,7 +27,7 @@ Cloud drives, FTP, MTP phones, Git integration, file tagging, content (full-text
 | 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | measured 2026-12-02, **does not hold**: C: (2.20M entries) 20.8 s cold, 6.9–7.8 s warm; D: (2.23M entries) 35.3 s cold, 5.0–5.5 s warm. Reading `$MFT` directly takes 2.8–4.1 s per drive cold, so a parser is needed after all. See "Search spike". |
 | 7 | A linear scan over ~2M in-memory filenames answers a query in under 50 ms, so no index structure is needed | measured 2026-12-02, holds with a result cap: a word scans in 3–13 ms per drive on one thread (1.5–4 ms across cores). Only a one-letter query is slow (39–80 ms), and that time is collecting 4M matches, which a cap removes. |
 | 8 | A virtualised list in WebView2 scrolls a 100k-entry folder smoothly | measured 2026-12-02, holds: 100k files, release build — scrolling 8.3 ms median / 12 ms worst frame with 23 rows in the DOM; folder load 330–680 ms from request to first rows (one JSON response). Debug builds take ~1.5 s for the same load. |
-| 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | assumed |
+| 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | holds for delete, seen 2026-12-02 (milestone 3, slice 1); its dialogs are top-level windows, not owned by the app. Copy and move still to see. |
 
 ## Shape
 
@@ -299,8 +299,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 
 | # | Slice | Depends on | Status |
 |---|---|---|---|
-| 1 | Delete to the Recycle Bin | — | next |
-| 2 | Rename in place, new folder | 1 | |
+| 1 | Delete to the Recycle Bin | — | done, see "Slice 1: delete" |
+| 2 | Rename in place, new folder | 1 | next |
 | 3 | Selecting several entries | 1 | |
 | 4 | Copy, cut, paste | 1, 3 | |
 | 5 | A folder changed from outside refreshes | — | |
@@ -343,6 +343,31 @@ Slice 1 comes first because it carries the one unknown: driving `IFileOperation`
 - **6. Tabs** — Ctrl+T, Ctrl+W, Ctrl+Tab; each tab keeps its own folder, history, selection and search; closing the last tab leaves one fresh tab. Fixes "Back keeps its entry when the previous folder fails to load".
 - **7. Two panes** — a second pane beside the first, each with its tabs; Tab switches the active pane; copy and move to the other pane's folder with one key.
 - **8. Session restore, one app instance** — the session file (decision 2) written on change and read at start; a folder that no longer exists opens its nearest existing parent; starting the app a second time brings the first window forward instead.
+
+### Slice 1: delete (2026-12-02)
+
+The Delete key sends the selected entry to the Recycle Bin: `delete` command → `fileops::recycle` → the shell's `IFileOperation`, on a thread made for the one operation. The core refuses any path that is not absolute, does not exist or is a drive root before the shell is asked. The `windows` crate (already in the lock file through Tauri) is used for the COM interfaces.
+
+Seen running (debug app, files made for the purpose in a scratch folder):
+
+| Check | Result |
+|---|---|
+| Delete on a file | gone from the list and the disk; in the Recycle Bin; restored from there with its content |
+| Delete on a folder with a subfolder and a file | gone; restored whole |
+| Delete on a file another program holds open | the shell shows "File In Use"; closing it leaves the file, the list and no error |
+| The app while that dialog is open | still lists a folder (6 ms) and still deletes another file |
+| Delete on a search hit | file gone, hit leaves the list, the search text stays |
+
+| Not seen | Why |
+|---|---|
+| A delete confirmation answered No | This machine shows none for the Recycle Bin. Cancelling "File In Use" goes through the same path. |
+| A file too big for the Recycle Bin | Not tried; the shell's warning flag is set. |
+
+Found: **the shell's dialog is not owned by the app's window.** `SetOwnerWindow` is called with it, yet "File In Use" comes up as a top-level window of its own (owner 0), as Explorer's own progress windows do. It can end up behind the app. It does not block the app, and nothing in slices 2 and 4 depends on ownership.
+
+Known limits:
+- After a delete in search results the list is trimmed, not searched again: what was inside a deleted folder stays listed until the next search.
+- The core's `fileops` tests really recycle a few temp files on every run.
 
 ## Deferred
 

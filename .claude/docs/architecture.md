@@ -7,7 +7,8 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | Module | What it does |
 |---|---|
 | `src-tauri/src/main.rs` | Windows entry point; calls `run()`. |
-| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only) and `search` (a newer search supersedes the walk of an older one). |
+| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only), `delete` (to the Recycle Bin) and `search` (a newer search supersedes the walk of an older one). |
+| `src-tauri/src/fileops.rs` | File operations through the shell (`IFileOperation`): `deletable` (which paths may be removed) and `recycle` (to the Recycle Bin, on a thread of its own). |
 | `src-tauri/src/listing.rs` | `Entry`, `resolve` (typed path made absolute) and `list_dir` (folders first, then by name). |
 | `src-tauri/src/search.rs` | `search`: walks a folder tree for names matching every word of a query, capped, skipping unreadable folders and never entering junctions. |
 | `indexer/src/record.rs` | NTFS file records parsed from bytes: fixup check, every long name with its parent, extension records, `$MFT` extents. No disk access. |
@@ -28,6 +29,7 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 - Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
 - Search: typing in the search box → 150 ms pause → `search` command → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
 - Keeping current: per drive, `Journal::open` (before the file table is read) → `journal::follow` polls the volume's change journal (volume opened per poll, 0.3 s pause when idle) → `Index::apply` under that drive's write lock; queries take read locks. A drive without a journal stays a startup snapshot.
+- Delete: Delete key on the selected entry → `delete` command → `fileops::deletable`, then `fileops::recycle` (the shell asks and reports in its own dialogs) → `true` lists the folder again or drops the search hit; `false` (cancelled) changes nothing.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->
