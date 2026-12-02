@@ -115,7 +115,10 @@ pub fn load(drive: char) -> Result<Index, String> {
                 .min(CHUNK as u64)
                 .min(left.next_multiple_of(cluster as u64)) as usize;
             read_at(at, &mut buffer[..want])?;
-            for bytes in buffer[..want].chunks_exact_mut(record_size) {
+            // The last read is rounded up to a whole cluster; what lies past
+            // the table's end is stale disk content, not file records.
+            let in_table = records.saturating_sub(number);
+            for bytes in buffer[..want].chunks_exact_mut(record_size).take(in_table) {
                 if let Some(record) = record::parse(bytes) {
                     index.add(number, record);
                 }

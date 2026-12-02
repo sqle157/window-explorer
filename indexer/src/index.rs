@@ -134,7 +134,7 @@ impl Index {
                 break;
             }
             // Deeper than any real path: the parent links form a loop.
-            if parts.len() == 4096 {
+            if parts.len() == 16384 {
                 return None;
             }
             slot = self

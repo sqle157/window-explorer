@@ -166,15 +166,17 @@ The `indexer` crate, release build, run elevated on the same machine: `indexer C
 | Query over both drives (4.87M names, one thread) | Time |
 |---|---|
 | Common word, stops at 500 hits (`json`, `package.json`) | 4–5 ms |
-| Word with few or no matches, whole scan | 80–95 ms |
-| Name word plus path word (`windows\system32\ notepad`) | 83 ms |
-| Path word only, no match (`zzz\qqq`) | 3.6 s |
+| Word with few or no matches, whole scan | 80–250 ms across two runs (80–95 ms in the quieter one) |
+| Name word plus path word (`windows\system32\ notepad`) | 83–250 ms |
+| Path word only, no match (`zzz\qqq`) | 3.6–5.2 s |
+
+Checks on the answers: `explorer\src\ .tsx` returned exactly the three `.tsx` files in this repository's `src`; `C:\Windows\System32\notepad.exe` is among the hits for `windows\system32\ notepad`; of the first 500 paths for `package.json`, 491 existed when checked without admin rights (the rest were deleted since or unreadable to a normal user).
 
 What this settles:
 - The under-count of the second spike is gone: the entry counts are within 0.02% of the enumeration ioctl's (2,195,519 and 2,229,054 earlier the same day), now that names in extension records are attributed to their base record.
 - Hard links matter on a system drive: 437k extra names on C:, because most of `System32` is hard-linked from `WinSxS`. Indexing only a file's first name made `System32\notepad.exe` unfindable, so every long name is indexed.
-- A full scan is 80–95 ms, not the 3–13 ms per drive of the first spike. The index stores each name as shown and lowercased, side by side, and walks one slot per file record. It is still inside a keystroke; scanning the drives in parallel and keeping the lowercase names contiguous are the known ways down.
-- A query made only of path words builds every path on both drives: 3.6 s when nothing matches. Left as is, with a comment in `index.rs`; a per-folder path cache is the fix if it is ever typed in practice.
+- A full scan is 80–250 ms, not the 3–13 ms per drive of the first spike. The index stores each name as shown and lowercased, side by side, and walks one slot per file record. It is still inside a keystroke; scanning the drives in parallel and keeping the lowercase names contiguous are the known ways down.
+- A query made only of path words builds every path on both drives: 3.6–5.2 s when nothing matches. Left as is, with a comment in `index.rs`; a per-folder path cache is the fix if it is ever typed in practice.
 - Not measured: memory in use.
 
 ### Decisions that are expensive to reverse

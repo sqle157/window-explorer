@@ -20,11 +20,16 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
 
+    // Each drive once, however it was typed: "Cc" must not load C: twice.
+    let mut drives: Vec<char> = drives.to_ascii_uppercase().chars().collect();
+    drives.sort_unstable();
+    drives.dedup();
+
     let started = Instant::now();
     // One thread per drive: each spends most of its time waiting on its own disk.
     let loaded: Vec<_> = std::thread::scope(|scope| {
         let threads: Vec<_> = drives
-            .chars()
+            .into_iter()
             .map(|drive| {
                 scope.spawn(move || {
                     let started = Instant::now();

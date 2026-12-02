@@ -43,7 +43,9 @@ fn fixup(rec: &mut [u8]) -> Option<()> {
         return None;
     }
     let (array, count) = (le(rec, 4, 2)? as usize, le(rec, 6, 2)? as usize);
-    if count < 2 {
+    // One entry for the sequence number, then one per sector: fewer would
+    // leave a sector unchecked.
+    if count != rec.len() / 512 + 1 {
         return None;
     }
     let number = [*rec.get(array)?, *rec.get(array + 1)?];
@@ -131,7 +133,8 @@ fn data_runs(attr: &[u8]) -> Option<Vec<(u64, u64)>> {
         let count = le(attr, at + 1, count_len)?;
         // Each offset is relative to the previous run and may be negative.
         let unused = 64 - offset_len * 8;
-        cluster += ((le(attr, at + 1 + count_len, offset_len)? << unused) as i64) >> unused;
+        let offset = ((le(attr, at + 1 + count_len, offset_len)? << unused) as i64) >> unused;
+        cluster = cluster.checked_add(offset)?;
         runs.push((u64::try_from(cluster).ok()?, count));
         at += 1 + count_len + offset_len;
     }
@@ -251,6 +254,53 @@ mod tests {
             .collect();
 
         assert_eq!(parents, [100, 200]);
+    }
+
+    #[test]
+    fn bytes_swapped_out_at_a_sector_end_are_put_back() {
+        // 360 bytes of another attribute push the name across byte 510.
+        let mut padding = vec![0u8; 360];
+        put(&mut padding, 0, 4, 0x10);
+        put(&mut padding, 4, 4, 360);
+        let mut rec = record(IN_USE, 0, &[padding, file_name(5, "crossing.txt", 1)]);
+        assert_eq!(rec[510..512], [0xAB, 0xCD]);
+
+        assert_eq!(parse(&mut rec).unwrap().names[0].name, "crossing.txt");
+    }
+
+    #[test]
+    fn names_in_every_namespace_but_dos_only_are_kept() {
+        let names = [
+            file_name(5, "posix", 0),
+            file_name(5, "SHORT.TXT", 3), // one name serving as both long and DOS
+        ];
+        let mut rec = record(IN_USE, 0, &names);
+
+        let got: Vec<String> = parse(&mut rec)
+            .unwrap()
+            .names
+            .into_iter()
+            .map(|n| n.name)
+            .collect();
+
+        assert_eq!(got, ["posix", "SHORT.TXT"]);
+    }
+
+    #[test]
+    fn a_record_checking_fewer_sectors_than_it_has_is_unusable() {
+        let mut rec = record(IN_USE, 0, &[file_name(5, "a.txt", 1)]);
+        put(&mut rec, 6, 2, 2); // claims one sector; the record has two
+
+        assert_eq!(parse(&mut rec), None);
+    }
+
+    #[test]
+    fn data_runs_that_overflow_are_refused() {
+        let far = [0x81, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F];
+        let runs = [far, far].concat();
+        let mut rec = record(IN_USE, 0, &[non_resident(0x80, &[runs, vec![0]].concat())]);
+
+        assert!(mft_extents(&mut rec).is_err());
     }
 
     #[test]
