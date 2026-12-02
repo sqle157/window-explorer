@@ -7,9 +7,16 @@ use crate::search::Found;
 use serde::Deserialize;
 use std::fs::OpenOptions;
 use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
-use std::sync::Mutex;
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
+use windows_sys::Win32::System::Threading::GetProcessId;
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use std::time::UNIX_EPOCH;
 
 /// Must match the indexer's: the protocol version is part of the name.
@@ -114,11 +121,91 @@ fn local(path: &str) -> bool {
     bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == br":\"
 }
 
-fn ask_at(pipe: &str, query: &str, limit: usize) -> Result<Found> {
+/// What `start` asks the shell to do.
+#[derive(Debug, PartialEq)]
+struct Launch {
+    verb: &'static str,
+    file: PathBuf,
+    arguments: String,
+    show: i32,
+}
+
+/// Elevated ("runas" is what raises the UAC prompt), with no window, serving
+/// every fixed drive until process `app` ends.
+fn launch(exe: &Path, app: u32) -> Launch {
+    Launch {
+        verb: "runas",
+        file: exe.to_path_buf(),
+        arguments: format!("serve {app}"),
+        show: 0, // SW_HIDE
+    }
+}
+
+/// The indexer in `dir`, if it is there.
+fn beside(dir: &Path) -> Option<PathBuf> {
+    Some(dir.join("indexer.exe")).filter(|exe| exe.is_file())
+}
+
+/// Process id of the indexer this app started, once it has.
+static STARTED: OnceLock<u32> = OnceLock::new();
+
+/// Starts the indexer elevated, which asks the user through a UAC prompt.
+/// Declined, missing or failed: nothing is started and every search walks
+/// folders, as it does while the indexer is still loading.
+// ponytail: a second copy of the app prompts again and its indexer cannot
+// take the pipe name, so that copy walks folders; one app instance comes
+// with tabs. An indexer that dies is not started again: that would be a
+// UAC prompt out of nowhere.
+pub fn start() {
+    let app_dir = std::env::current_exe().ok();
+    let found = app_dir.as_deref().and_then(Path::parent).and_then(beside);
+    // A development build has no indexer beside it; use the one this repo builds.
+    #[cfg(debug_assertions)]
+    let found = found.or_else(|| {
+        beside(Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            r"\..\indexer\target\release"
+        )))
+    });
+    let Some(exe) = found else { return };
+    let request = launch(&exe, std::process::id());
+
+    let wide = |text: &std::ffi::OsStr| -> Vec<u16> { text.encode_wide().chain([0]).collect() };
+    let (verb, file, arguments) = (
+        wide(request.verb.as_ref()),
+        wide(request.file.as_os_str()),
+        wide(request.arguments.as_ref()),
+    );
+    // SAFETY: a zeroed SHELLEXECUTEINFOW is its documented empty state.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    // Hand back the process, and finish before returning: this thread has no
+    // message loop for the shell to finish on later.
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = arguments.as_ptr();
+    info.nShow = request.show;
+    // SAFETY: `info` is filled in as documented and its strings are
+    // NUL-terminated and outlive the call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 || info.hProcess.is_null() {
+        return; // most often: the prompt was declined
+    }
+    // The handle is kept open for the life of the app, so this id cannot come
+    // to mean some other process while searches compare against it.
+    // SAFETY: `hProcess` is the live process handle the call above returned.
+    let _ = STARTED.set(unsafe { GetProcessId(info.hProcess) });
+}
+
+fn ask_at(pipe: &str, server: Option<u32>, query: &str, limit: usize) -> Result<Found> {
+    let Some(server) = server else {
+        return Err(Error::new(ErrorKind::NotFound, "no indexer was started"));
+    };
     // The indexer serves one client at a time; a second connection would be
     // turned away as busy and look like "no indexer".
     // ponytail: no time limit. An indexer that stops answering holds every
-    // later search here; the app can end it once it is the one starting it.
+    // later search here, and a normal-rights app cannot end an elevated
+    // process; a timed read is the fix if it ever happens.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME
         .lock()
@@ -129,13 +216,27 @@ fn ask_at(pipe: &str, query: &str, limit: usize) -> Result<Found> {
             .security_qos_flags(IDENTIFY_ONLY)
             .open(pipe)
     })?;
+    // Before a byte is sent: the pipe must be served by the process this app
+    // started. Any process of this user could have taken the name first, to
+    // read the queries and answer with paths of its choosing.
+    let mut actual = 0;
+    // SAFETY: the handle is `stream`'s, open here; `actual` receives one u32.
+    if unsafe { GetNamedPipeServerProcessId(stream.as_raw_handle(), &mut actual) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    if actual != server {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!("the pipe is served by process {actual}, not the indexer"),
+        ));
+    }
     exchange(&mut stream, query, limit)
 }
 
 /// Names matching `query` on every drive the indexer covers. `Err` when there
 /// is no indexer, or it did not answer properly.
 pub fn ask(query: &str, limit: usize) -> Result<Found> {
-    ask_at(PIPE, query, limit)
+    ask_at(PIPE, STARTED.get().copied(), query, limit)
 }
 
 #[cfg(test)]
@@ -283,7 +384,114 @@ mod tests {
             std::process::id()
         );
 
-        assert!(ask_at(&nobody, "x", 500).is_err());
+        assert!(ask_at(&nobody, Some(std::process::id()), "x", 500).is_err());
+    }
+
+    /// A pipe served by this test process, as a stand-in for the indexer's.
+    fn serve(test: &str) -> (String, std::fs::File) {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_TYPE_BYTE};
+
+        let name = format!(
+            r"\\.\pipe\explorer-indexer-test-{}-{test}",
+            std::process::id()
+        );
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name is NUL-terminated; the handle is owned by the `File`.
+        let pipe = unsafe {
+            let handle = CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                1 << 16,
+                1 << 16,
+                0,
+                std::ptr::null(),
+            );
+            assert_ne!(handle, INVALID_HANDLE_VALUE);
+            std::fs::File::from_raw_handle(handle)
+        };
+        (name, pipe)
+    }
+
+    /// Everything a client sent before it hung up.
+    fn sent(mut pipe: std::fs::File) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        bytes
+    }
+
+    #[test]
+    fn asks_a_pipe_served_by_the_indexer_it_started() {
+        let (name, mut pipe) = serve("mine");
+        let reply = json!({ "hits": [{ "path": r"Q:\a.txt", "isDir": false }], "truncated": false });
+
+        let found = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Answer once the question has arrived: its length, then that many bytes.
+                let mut len = [0u8; 4];
+                pipe.read_exact(&mut len).unwrap();
+                pipe.read_exact(&mut vec![0u8; u32::from_le_bytes(len) as usize])
+                    .unwrap();
+                pipe.write_all(&frame(&reply.to_string())).unwrap();
+            });
+            ask_at(&name, Some(std::process::id()), "a", 500)
+        });
+
+        assert_eq!(found.unwrap().hits[0].path, r"Q:\a.txt");
+    }
+
+    #[test]
+    fn refuses_a_pipe_served_by_another_process() {
+        let (name, pipe) = serve("theirs");
+
+        let refused = ask_at(&name, Some(std::process::id() + 4), "secret words", 500);
+
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        // Not one byte of the query reached whoever holds the name.
+        assert_eq!(sent(pipe), b"");
+    }
+
+    #[test]
+    fn refuses_every_pipe_when_no_indexer_was_started() {
+        let (name, pipe) = serve("none");
+
+        let refused = ask_at(&name, None, "secret words", 500);
+
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::NotFound);
+        // The pipe was not even opened: a client can still take its one instance.
+        drop(OpenOptions::new().access_mode(READ_AND_WRITE_DATA).open(&name).unwrap());
+        assert_eq!(sent(pipe), b"");
+    }
+
+    #[test]
+    fn finds_the_indexer_beside_the_app() {
+        let dir = temp("beside");
+        let nothing = beside(&dir);
+        std::fs::write(dir.join("indexer.exe"), "").unwrap();
+        let there = beside(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(nothing, None);
+        assert_eq!(there, Some(dir.join("indexer.exe")));
+    }
+
+    #[test]
+    fn starts_it_elevated_to_serve_and_watch_this_app() {
+        let exe = Path::new(r"C:\apps\explorer\indexer.exe");
+
+        assert_eq!(
+            launch(exe, 1234),
+            Launch {
+                verb: "runas", // elevated: this is what raises the UAC prompt
+                file: exe.to_path_buf(),
+                arguments: "serve 1234".into(),
+                show: 0, // hidden: the indexer has no window worth seeing
+            }
+        );
     }
 
     #[test]

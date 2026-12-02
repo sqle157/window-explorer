@@ -1,7 +1,7 @@
 # Architecture
 
 ## Overview <!-- trust: generated -->
-A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib::run()` (`src-tauri/src/lib.rs`), which starts the Tauri runtime, registers the commands `list_dir`, `open_path` and `search`, and loads the React UI built from `src/`. The UI (`src/main.tsx` → `src/App.tsx`) is one virtualised file table with an address bar and a search box. Dependencies point one way: UI → Tauri commands → Rust core.
+A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib::run()` (`src-tauri/src/lib.rs`), which starts the Tauri runtime, registers the commands `list_dir`, `open_path` and `search`, starts the elevated indexer in the background, and loads the React UI built from `src/`. The UI (`src/main.tsx` → `src/App.tsx`) is one virtualised file table with an address bar and a search box. Dependencies point one way: UI → Tauri commands → Rust core.
 
 ## Module map <!-- trust: generated -->
 | Module | What it does |
@@ -12,17 +12,18 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | `src-tauri/src/search.rs` | `search`: walks a folder tree for names matching every word of a query, capped, skipping unreadable folders and never entering junctions. |
 | `indexer/src/record.rs` | NTFS file records parsed from bytes: fixup check, every long name with its parent, extension records, `$MFT` extents. No disk access. |
 | `indexer/src/index.rs` | `Index`: every name on one volume by record number, paths rebuilt from parent links, `search` with the same rules as `search.rs`. |
-| `indexer/src/volume.rs` | Opens a volume read-only (needs admin) and reads its `$MFT` into an `Index`. |
+| `indexer/src/volume.rs` | Opens a volume read-only (needs admin) and reads its `$MFT` into an `Index`; lists the fixed drives. |
+| `indexer/src/watch.rs` | Waits for the app's process to end, so the indexer can exit with it. |
 | `indexer/src/serve.rs` | The named pipe: length-prefixed JSON frames, request validation, the pipe's access list, one client at a time. |
-| `indexer/src/main.rs` | Command line: `indexer serve <drive letters>` (answer on the pipe) or `indexer <drive letters> <limit> <query>...` (print). Separate crate, not linked to Tauri, query-only. |
-| `src-tauri/src/indexer.rs` | Client of that pipe: `ask(query, limit)`, turning each hit into an `Entry`. Any failure means "no indexer". |
+| `indexer/src/main.rs` | Command line: `indexer serve <app process id> [drive letters]` (answer on the pipe until that process ends; every fixed drive by default) or `indexer <drive letters> <limit> <query>...` (print). Separate crate, not linked to Tauri, query-only. |
+| `src-tauri/src/indexer.rs` | `start()` launches the indexer elevated (UAC prompt) and remembers its process. Client of the pipe: `ask(query, limit)`, only if that process serves it, turning each hit into an `Entry`. Any failure means "no indexer". |
 | `src-tauri/build.rs` | `tauri_build::build()`. |
 | `src/main.tsx` | Mounts React into `index.html`. |
 | `src/App.tsx`, `src/App.css` | The whole UI: address bar, Back/Up, search box, file table, keyboard handling. `src/App.test.tsx` covers it against a mocked IPC. |
 | `vite.config.ts` | Vite dev server on port 1420 for Tauri. |
 
 ## Key flows <!-- trust: generated -->
-- Startup: `main.rs` → `explorer_lib::run()` → Tauri window "Explorer" → WebView2 loads `index.html` → `main.tsx` → `App`.
+- Startup: `main.rs` → `explorer_lib::run()` → Tauri window "Explorer" → WebView2 loads `index.html` → `main.tsx` → `App`. In parallel: `indexer::start` → UAC prompt → `indexer serve <app pid>` loads every fixed drive (4–5 s) and serves the pipe; it exits when the app does.
 - Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
 - Search: typing in the search box → 150 ms pause → `search` command → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.

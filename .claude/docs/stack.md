@@ -18,7 +18,7 @@
 
 Commands:
 - Rust tests: `cargo test --manifest-path src-tauri/Cargo.toml`
-- Indexer (separate crate, `windows-sys` + `memchr`): `cargo test --manifest-path indexer/Cargo.toml`; `cargo build --release --manifest-path indexer/Cargo.toml`; running it needs an elevated prompt
+- Indexer (separate crate, `windows-sys` + `memchr`): `cargo test --manifest-path indexer/Cargo.toml`; `cargo build --release --manifest-path indexer/Cargo.toml`; the app starts it elevated (`indexer serve <app process id>`); by hand it needs an elevated prompt
 - UI type-check and build: `pnpm build`
 - Whole app, debug, no installer: `pnpm tauri build --debug --no-bundle`
 - Run: `pnpm tauri dev`

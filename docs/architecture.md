@@ -147,7 +147,7 @@ Conclusions:
 | 2 | Search the current folder tree, no admin (later the fallback) | — | done: one answer per search, capped at 500 results, 150 ms after the last keystroke |
 | 3 | Indexer reads `$MFT` into an index and answers a query from the command line | 1 | done, see "Slice 3 measurements" |
 | 4 | Indexer answers queries over the pipe; the app uses it when present | 2, 3 | done, see "Slice 4: the pipe" |
-| 5 | App starts the indexer and survives without it | 4 | not started |
+| 5 | App starts the indexer and survives without it | 4 | done except the declined prompt, see "Slice 5: starting the indexer" |
 | 6 | Index follows the disk (USN journal, from a position taken before the read) | 3 | not started |
 
 Slice 3 parser scenarios, each testable on record bytes without admin rights: a record with a Win32 name is indexed under its parent; a DOS-only short name is skipped in favour of the long one; a name held in an extension record is attributed to its base record; a record failing its fixup check is skipped, not trusted; a free record is skipped; data runs with negative offsets resolve to the right clusters; a `$MFT` whose own extents overflow record 0 is reported as unsupported instead of indexing half the disk.
@@ -203,8 +203,30 @@ Seen running (debug app at normal rights, release indexer elevated):
 | Indexer ended, then a search | folder walk, with the folder-only line |
 
 Known limits, left for when they are met:
-- The core does not yet check which process serves the pipe. A process that takes the name before the indexer starts could feed the app made-up paths (it could not act as the app). Slice 5 starts the indexer itself and can check.
-- No time limit on either side: an indexer that stops answering holds later searches, and a client that never reads its reply holds the pipe.
+- No time limit on either side: an indexer that stops answering holds later searches, and a client that never reads its reply holds the pipe. The app cannot end an elevated indexer; a timed read is the fix.
+
+### Slice 5: starting the indexer (2026-12-02)
+
+At startup the core starts `indexer.exe` (beside the app's exe; a debug build also looks in `indexer/target/release/`) through the shell's `runas` verb, hidden, as `indexer serve <app process id>`. That is one UAC prompt per launch. The window does not wait for it.
+
+- **Drives**: with no letters given the indexer takes every fixed drive; one that is not NTFS fails to load and is left out.
+- **Stopping**: a normal-rights app cannot end an elevated process, so the indexer watches the app. It opens the process whose id it was given, with the right to wait on it and no other, and exits when that process ends. The id comes from the command line, never from the pipe. This is the only thing the elevated process does besides reading volumes and answering queries.
+- **Who serves the pipe**: after opening the pipe and before sending a byte, the core asks Windows which process created it and compares that with the process it started (whose handle it keeps for its whole life, so the id cannot be reused). No started indexer, or another process: the pipe is not used and search walks the folder.
+- A hand-started indexer is therefore not used by the app.
+
+Seen running (debug app, release indexer):
+
+| Check | Result |
+|---|---|
+| Prompt accepted | indexed answers 19 s after launch, most of it the prompt waiting to be answered; loading itself is 4–5 s |
+| App ended | the indexer was gone within 0.6 s |
+| A normal-rights process already holding the pipe name, answering with a made-up path | it saw 3 connections and 0 bytes; the app showed folder-walk results only; the real indexer started, could not take the name and exited |
+| Prompt declined | not run: the prompt was accepted both times it was tried |
+
+Known limits:
+- A second copy of the app prompts again; its indexer cannot take the pipe name, so that copy walks folders.
+- An indexer that dies is not started again.
+- The indexer is elevated from wherever the app's exe is. In a folder the user can write, any program of that user can replace it and wait for the next prompt to be accepted; see Deferred.
 
 ### Decisions that are expensive to reverse
 
@@ -222,6 +244,8 @@ Known limits, left for when they are met:
 | Back keeps its entry when the previous folder fails to load | Today the entry is dropped before the load. Fix with tab history in milestone 3. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
 | UAC elevating with a different admin account | The pipe then belongs to that account and the app cannot connect; search falls back to the folder walk. Pass the app user's identity to the indexer if the machine is ever set up that way. |
+| Indexer installed where only admins can write (`Program Files`) | Needed before the app is trusted with daily use outside this repo: today a replaced `indexer.exe` would be elevated by the next accepted prompt. Comes with the installer. |
+| One app instance; restarting a dead indexer | Tabs in milestone 3 bring single-instance handling; a restart needs a button, since it means a new prompt. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
 | Archive library choice | Milestone 6; decided against the formats actually needed. |
 | Custom copy engine | See "Expensive to reverse" 3. |

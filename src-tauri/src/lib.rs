@@ -65,6 +65,12 @@ fn open_path(path: String) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(Searches::default())
+        .setup(|_| {
+            // Off the main thread: the UAC prompt can sit unanswered for as
+            // long as it likes without holding up the window.
+            std::thread::spawn(indexer::start);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![list_dir, open_path, search])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
