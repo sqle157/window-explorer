@@ -185,7 +185,8 @@ What this settles:
 
 How the boundary is held:
 - A request is `{"query", "limit"}` and nothing else: frames over 4 KB, unknown fields, wrong types and non-object JSON get one error reply and a hang-up; the limit is clamped to 1000.
-- The pipe's access list names SYSTEM and the user the indexer runs as. That user gets read and write-data rights only, not the right to create another instance of the pipe; the core asks for exactly those rights. The pipe is created first-instance-only with one instance, refuses remote clients, and carries a medium integrity label so a normal-rights process can write to it.
+- The pipe's access list names SYSTEM and the user the indexer runs as. That user gets read and write-data rights only, not the right to create another instance of the pipe; the core asks for exactly those rights. The pipe is created first-instance-only with one instance, refuses remote clients, and carries a medium integrity label so a normal-rights process, and nothing below it, can read and write it.
+- The core keeps only hits shaped like `X:\...` and no more than it asked for: whatever serves the pipe is not yet verified, and a share path would make the core sign in to a host of the sender's choosing.
 - The core connects with identification-only impersonation and reads at most 16 MB of reply.
 - One client at a time, one connection per query; the core serialises its own queries.
 

@@ -75,12 +75,43 @@ fn exchange(stream: &mut (impl Read + Write), query: &str, limit: usize) -> Resu
     stream.read_exact(&mut body)?;
     match serde_json::from_slice(&body).map_err(|e| invalid(e.to_string()))? {
         Reply::Found { hits, truncated } => Ok(Found {
-            hits: hits.into_iter().map(entry).collect(),
+            hits: hits
+                .into_iter()
+                .filter(|hit| local(&hit.path))
+                .take(limit)
+                .map(entry)
+                .collect(),
             truncated,
             folder_only: false,
         }),
         Reply::Error { error } => Err(invalid(error)),
     }
+}
+
+/// ERROR_PIPE_BUSY: the pipe exists but is not taking a client right now.
+const PIPE_BUSY: i32 = 231;
+
+/// Opens the pipe, waiting out the moment the indexer spends between hanging
+/// up on one client and listening for the next: a search queued behind
+/// another one opens the pipe exactly then. Gives up after about 100 ms.
+fn when_free<T>(mut open: impl FnMut() -> Result<T>) -> Result<T> {
+    for _ in 0..20 {
+        match open() {
+            Err(busy) if busy.raw_os_error() == Some(PIPE_BUSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            other => return other,
+        }
+    }
+    open()
+}
+
+/// The only shape the indexer sends: a drive letter, a colon, a backslash.
+/// Whatever serves the pipe is not yet verified to be the indexer, and a
+/// share path would make `entry` sign this user in to a host of its choosing.
+fn local(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == br":\"
 }
 
 fn ask_at(pipe: &str, query: &str, limit: usize) -> Result<Found> {
@@ -92,10 +123,12 @@ fn ask_at(pipe: &str, query: &str, limit: usize) -> Result<Found> {
     let _turn = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut stream = OpenOptions::new()
-        .access_mode(READ_AND_WRITE_DATA)
-        .security_qos_flags(IDENTIFY_ONLY)
-        .open(pipe)?;
+    let mut stream = when_free(|| {
+        OpenOptions::new()
+            .access_mode(READ_AND_WRITE_DATA)
+            .security_qos_flags(IDENTIFY_ONLY)
+            .open(pipe)
+    })?;
     exchange(&mut stream, query, limit)
 }
 
@@ -160,6 +193,57 @@ mod tests {
         assert_eq!(found.hits[0].path, gone);
         assert!(found.truncated);
         assert!(!found.folder_only);
+    }
+
+    #[test]
+    fn keeps_only_local_paths_and_no_more_than_asked() {
+        // Whatever serves the pipe is not trusted to be the indexer: a share
+        // path would make this process sign in to a host of the sender's choosing.
+        let hit = |path: &str| json!({ "path": path, "isDir": false });
+        let hits = [
+            hit(r"\\host\share\a.txt"),
+            hit(r"Q:\a.txt"),
+            hit(r"\\?\Q:\b.txt"),
+            hit(r"Q:c.txt"),
+            hit(""),
+            hit(r"q:\d.txt"),
+            hit(r"Q:\e.txt"),
+        ];
+        let mut wire = wire(frame(&json!({ "hits": hits, "truncated": false }).to_string()));
+
+        let found = exchange(&mut wire, "x", 2).unwrap();
+
+        let paths: Vec<&str> = found.hits.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, [r"Q:\a.txt", r"q:\d.txt"]);
+    }
+
+    #[test]
+    fn waits_out_a_pipe_that_is_between_clients() {
+        let busy = || Error::from_raw_os_error(PIPE_BUSY);
+        let mut tries = 0;
+        let opened = when_free(|| {
+            tries += 1;
+            if tries < 3 { Err(busy()) } else { Ok(tries) }
+        });
+        assert_eq!(opened.unwrap(), 3);
+
+        // Busy for good (another client holds it): gives up, and soon.
+        let mut tries = 0;
+        let gave_up = when_free(|| -> Result<()> {
+            tries += 1;
+            Err(busy())
+        });
+        assert_eq!(gave_up.unwrap_err().raw_os_error(), Some(PIPE_BUSY));
+        assert!((2..=100).contains(&tries), "tried {tries} times");
+
+        // Anything else is "no indexer" at once.
+        let mut tries = 0;
+        let absent = when_free(|| -> Result<()> {
+            tries += 1;
+            Err(Error::from(ErrorKind::NotFound))
+        });
+        assert!(absent.is_err());
+        assert_eq!(tries, 1);
     }
 
     #[test]

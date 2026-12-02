@@ -127,6 +127,16 @@ mod tests {
     }
 
     #[test]
+    fn tells_the_ui_the_hits_cover_this_folder_only() {
+        let root = tree("s-wire", &["report.txt"]);
+        let sent = serde_json::to_value(search(&root, "rep", 500, || false).unwrap()).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        // The key the UI reads.
+        assert_eq!(sent["folderOnly"], true);
+    }
+
+    #[test]
     fn finds_a_name_two_levels_down() {
         let root = tree("s-deep", &[r"a\b\report.txt", r"a\other.txt"]);
         let got = found(&root, "rep");

@@ -92,7 +92,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// The SID of the user this process runs as, in its `S-1-…` text form.
+/// The SID of the user this process runs as, in its `S-1-â€¦` text form.
 fn user_sid() -> Result<String> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: the pseudo-handle of this process is always valid, and `token`
@@ -147,9 +147,10 @@ impl Pipe {
         // user may read and write data but not create a further instance of
         // the pipe (0x12008b is FILE_GENERIC_READ | FILE_WRITE_DATA: plain
         // "generic write" would include it). The label lets a process of
-        // normal integrity write to a pipe an elevated one owns.
+        // normal integrity, and none below it, read and write a pipe an
+        // elevated one owns.
         let sddl = format!(
-            "D:P(A;;GA;;;SY)(A;;0x12008b;;;{})S:(ML;;NW;;;ME)",
+            "D:P(A;;GA;;;SY)(A;;0x12008b;;;{})S:(ML;;NWNR;;;ME)",
             user_sid()?
         );
         let mut descriptor = std::ptr::null_mut();
@@ -203,6 +204,11 @@ impl Pipe {
             let failed = Error::last_os_error();
             // A client that connected before the wait began is still a client.
             if failed.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
+                // A client that came and went before the wait began leaves
+                // the instance closing; without a hang-up every later wait
+                // would fail the same way.
+                // SAFETY: as above.
+                unsafe { DisconnectNamedPipe(self.0.as_raw_handle()) };
                 return Err(failed);
             }
         }
@@ -301,19 +307,25 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_client_gets_an_answer_over_the_real_pipe() {
-        let name = test_pipe("answer");
-        let mut pipe = Pipe::create(&name).unwrap();
-        let indexes = index(&["report.txt"]);
+    /// Opens the pipe with the rights the app's core asks for (read, and
+    /// write data only), waiting out the moment the server is between clients.
+    fn connect(name: &str) -> File {
+        for _ in 0..200 {
+            match std::fs::OpenOptions::new().access_mode(0x12008b).open(name) {
+                Err(busy) if busy.raw_os_error() == Some(231) => {
+                    std::thread::sleep(std::time::Duration::from_millis(5))
+                }
+                other => return other.unwrap(),
+            }
+        }
+        panic!("{name} never took a client");
+    }
 
-        let reply = std::thread::scope(|scope| {
-            let server = scope.spawn(|| pipe.serve_one(&indexes));
-            // The rights the app's core asks for: read, and write data only.
-            let mut client = std::fs::OpenOptions::new()
-                .access_mode(0x12008b)
-                .open(&name)
-                .unwrap();
+    /// Serves one client on `pipe` and returns what that client was told about "rep".
+    fn served(pipe: &mut Pipe, indexes: &[Index], name: &str) -> Value {
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| pipe.serve_one(indexes));
+            let mut client = connect(name);
             client.write_all(&ask("rep", 10)).unwrap();
             let mut len = [0u8; 4];
             client.read_exact(&mut len).unwrap();
@@ -321,10 +333,55 @@ mod tests {
             client.read_exact(&mut body).unwrap();
             drop(client);
             server.join().unwrap().unwrap();
-            serde_json::from_slice::<Value>(&body).unwrap()
-        });
+            serde_json::from_slice(&body).unwrap()
+        })
+    }
+
+    #[test]
+    fn a_client_gets_an_answer_over_the_real_pipe() {
+        let name = test_pipe("answer");
+        let mut pipe = Pipe::create(&name).unwrap();
+        let indexes = index(&["report.txt"]);
+
+        let reply = served(&mut pipe, &indexes, &name);
 
         assert_eq!(reply["hits"][0]["path"], r"C:\report.txt");
+    }
+
+    #[test]
+    fn a_client_that_left_before_being_served_does_not_wedge_the_pipe() {
+        let name = test_pipe("left");
+        let mut pipe = Pipe::create(&name).unwrap();
+        let indexes = index(&["report.txt"]);
+        drop(connect(&name));
+        let _ = pipe.serve_one(&indexes);
+
+        let reply = served(&mut pipe, &indexes, &name);
+
+        assert_eq!(reply["hits"][0]["path"], r"C:\report.txt");
+    }
+
+    #[test]
+    fn a_name_someone_else_holds_is_not_joined() {
+        // A squatter that would welcome further instances: any number, no access list.
+        let name = test_pipe("squatted");
+        // SAFETY: the name is NUL-terminated; the handle is owned by the `File`.
+        let _squatter = unsafe {
+            let handle = CreateNamedPipeW(
+                wide(&name).as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                255, // PIPE_UNLIMITED_INSTANCES
+                1 << 16,
+                1 << 16,
+                0,
+                std::ptr::null(),
+            );
+            assert_ne!(handle, INVALID_HANDLE_VALUE);
+            File::from_raw_handle(handle)
+        };
+
+        assert!(Pipe::create(&name).is_err());
     }
 
     #[test]
