@@ -1,5 +1,6 @@
 //! Every file name on one volume, in memory, searchable by substring.
 
+use crate::journal::{CLOSED, CREATED, Change, DELETED, LINK_CHANGED, RENAMED_FROM, RENAMED_TO};
 use crate::record::Record;
 use memchr::memmem::Finder;
 use serde::Serialize;
@@ -34,6 +35,9 @@ const ROOT: usize = 5;
 /// Records below this are NTFS's own files (`$MFT`, `$Extend`, …). They get no
 /// name here, which also cuts everything beneath them off from the root.
 const FIRST_USER_RECORD: usize = 16;
+/// How far past the table one journal change may grow the index. The file
+/// table grows a little at a time; a number far beyond it is not a real file.
+const GROWTH: usize = 1 << 20;
 
 #[derive(Clone, Default)]
 struct Slot {
@@ -44,6 +48,8 @@ struct Slot {
     lower_len: u16,
     named: bool,
     is_dir: bool,
+    /// This record has further names in `links`.
+    linked: bool,
 }
 
 // ponytail: each name is stored twice, as shown and lowercased, so matching is
@@ -54,9 +60,11 @@ pub struct Index {
     names: Vec<u8>,
     /// By record number, so a parent lookup is one array read.
     slots: Vec<Slot>,
-    /// The second and later names of hard-linked files. Only files have them,
-    /// so nothing here is ever a parent.
-    links: Vec<Slot>,
+    /// The second and later names of hard-linked files, each with its record
+    /// number. Only files have them, so nothing here is ever a parent.
+    links: Vec<(u32, Slot)>,
+    /// Records whose new hard link has been reported but not yet closed; see `apply`.
+    pending: Vec<u32>,
 }
 
 impl Index {
@@ -67,6 +75,7 @@ impl Index {
             names: Vec::new(),
             slots: vec![Slot::default(); records],
             links: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -86,31 +95,167 @@ impl Index {
             return;
         };
         for name in record.names {
-            let (Ok(parent), Ok(at)) =
-                (u32::try_from(name.parent), u32::try_from(self.names.len()))
-            else {
+            let (Ok(parent), Some(is_dir)) = (
+                u32::try_from(name.parent),
+                self.slots.get(owner).map(|slot| slot.is_dir),
+            ) else {
                 return;
             };
-            let Some(slot) = self.slots.get_mut(owner) else {
+            let Some(named) = self.named(parent, &name.name, is_dir) else {
                 return;
             };
-            let lower = name.name.to_lowercase();
-            // A name is at most 255 UTF-16 units, so both lengths fit.
-            let named = Slot {
-                parent,
-                at,
-                shown_len: name.name.len() as u16,
-                lower_len: lower.len() as u16,
-                named: true,
-                is_dir: slot.is_dir,
-            };
-            if slot.named {
-                self.links.push(named);
-            } else {
-                *slot = named;
+            self.attach(owner, named);
+        }
+    }
+
+    /// Stores `name`, as shown and lowercased, and returns a slot naming it.
+    fn named(&mut self, parent: u32, name: &str, is_dir: bool) -> Option<Slot> {
+        let lower = name.to_lowercase();
+        // A file name is at most 255 UTF-16 units, so real ones always fit.
+        let (shown_len, lower_len) = (
+            u16::try_from(name.len()).ok()?,
+            u16::try_from(lower.len()).ok()?,
+        );
+        let at = u32::try_from(self.names.len()).ok()?;
+        self.names.extend_from_slice(name.as_bytes());
+        self.names.extend_from_slice(lower.as_bytes());
+        Some(Slot {
+            parent,
+            at,
+            shown_len,
+            lower_len,
+            named: true,
+            is_dir,
+            linked: false,
+        })
+    }
+
+    /// Gives record `owner`, which must be inside the table, the name in `named`.
+    fn attach(&mut self, owner: usize, named: Slot) {
+        let slot = &mut self.slots[owner];
+        if slot.named {
+            slot.linked = true;
+            self.links.push((owner as u32, named));
+        } else {
+            *slot = named;
+        }
+    }
+
+    /// Where record `owner` holds `name` under `parent`, whatever its case:
+    /// `Some(None)` for its first name, `Some(Some(i))` for `links[i]`.
+    fn find(&self, owner: usize, parent: u32, name: &str) -> Option<Option<usize>> {
+        let lower = name.to_lowercase();
+        let is = |slot: &Slot| {
+            slot.named && slot.parent == parent && self.name(slot, true) == lower.as_bytes()
+        };
+        let first = self.slots.get(owner)?;
+        if is(first) {
+            return Some(None);
+        }
+        // Almost every file has one name; only then is the long list searched.
+        if !first.linked {
+            return None;
+        }
+        let link = |(of, slot): &(u32, Slot)| *of as usize == owner && is(slot);
+        self.links.iter().position(link).map(Some)
+    }
+
+    /// Adds a name the journal reported, unless the record already has it.
+    fn insert(&mut self, number: usize, parent: u32, change: &Change) {
+        if number >= self.slots.len() {
+            if number - self.slots.len() >= GROWTH {
+                return;
             }
-            self.names.extend_from_slice(name.name.as_bytes());
-            self.names.extend_from_slice(lower.as_bytes());
+            self.slots.resize(number + 1, Slot::default());
+        }
+        if self.find(number, parent, &change.name).is_some() {
+            return;
+        }
+        if let Some(named) = self.named(parent, &change.name, change.is_dir) {
+            self.attach(number, named);
+        }
+    }
+
+    /// Removes one name of a record; its other names stay.
+    fn remove(&mut self, number: usize, parent: u32, name: &str) {
+        match self.find(number, parent, name) {
+            None => {}
+            Some(Some(link)) => {
+                self.links.swap_remove(link);
+            }
+            Some(None) => {
+                // A further name, if there is one, becomes the first.
+                let next = self.slots[number]
+                    .linked
+                    .then(|| self.links.iter().position(|(of, _)| *of as usize == number))
+                    .flatten();
+                self.slots[number] = match next {
+                    Some(link) => Slot {
+                        linked: true,
+                        ..self.links.swap_remove(link).1
+                    },
+                    None => Slot::default(),
+                };
+            }
+        }
+    }
+
+    /// Removes every name of a record.
+    fn forget(&mut self, number: usize) {
+        let Some(slot) = self.slots.get_mut(number) else {
+            return;
+        };
+        if std::mem::take(slot).linked {
+            self.links.retain(|(of, _)| *of as usize != number);
+        }
+        self.pending.retain(|&of| of as usize != number);
+    }
+
+    /// Brings the index up to date with one change from the volume's journal.
+    /// Applying a change the index already reflects does nothing, so the
+    /// journal can be replayed from a position taken before the file table
+    /// was read.
+    // ponytail: names removed here stay in `names` until the drive is loaded
+    // again. A machine that renames millions of files between restarts would
+    // grow; compact when the dead share is large, if it ever shows.
+    // ponytail: a file renamed twice through one open handle keeps its middle
+    // name, because the second "renamed from" record already carries "renamed
+    // to". Restarting clears it.
+    pub fn apply(&mut self, change: &Change) {
+        let (Ok(number), Ok(parent)) = (
+            u32::try_from(change.number).map(|number| number as usize),
+            u32::try_from(change.parent),
+        ) else {
+            return;
+        };
+        if number < FIRST_USER_RECORD {
+            return;
+        }
+        let has = |reason: u32| change.reason & reason != 0;
+        if has(RENAMED_FROM) && !has(RENAMED_TO) {
+            // The record written at the moment of a rename: it carries the old name.
+            self.remove(number, parent, &change.name);
+        } else if has(DELETED) {
+            self.forget(number);
+        } else if has(LINK_CHANGED) {
+            // The journal does not say whether a hard link was made or
+            // removed. Making one is reported at once and again at close;
+            // removing one happens at close and is reported only then.
+            let awaited = self.pending.iter().position(|&of| of as usize == number);
+            match (has(CLOSED), awaited) {
+                (false, _) => {
+                    self.insert(number, parent, change);
+                    if awaited.is_none() {
+                        self.pending.push(number as u32);
+                    }
+                }
+                (true, Some(made)) => {
+                    self.pending.swap_remove(made);
+                }
+                (true, None) => self.remove(number, parent, &change.name),
+            }
+        } else if has(CREATED) || has(RENAMED_TO) {
+            self.insert(number, parent, change);
         }
     }
 
@@ -187,7 +332,11 @@ impl Index {
             .iter()
             .map(|word| Finder::new(word.as_bytes()))
             .collect();
-        for slot in self.slots.iter().chain(&self.links) {
+        for slot in self
+            .slots
+            .iter()
+            .chain(self.links.iter().map(|(_, slot)| slot))
+        {
             if !slot.named {
                 continue;
             }
@@ -222,6 +371,9 @@ impl Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal::{
+        CLOSED, CREATED, Change, DELETED, LINK_CHANGED, RENAMED_FROM, RENAMED_TO,
+    };
     use crate::record::Name;
 
     const ROOT: u64 = 5;
@@ -414,5 +566,257 @@ mod tests {
         );
 
         assert_eq!(paths(&index, "past"), [] as [&str; 0]);
+    }
+
+    fn change(number: u64, parent: u64, name: &str, reason: u32) -> Change {
+        Change {
+            number,
+            parent,
+            name: name.into(),
+            is_dir: false,
+            reason,
+        }
+    }
+
+    /// `index` after `changes`, in order.
+    fn after(mut index: Index, changes: &[Change]) -> Index {
+        for change in changes {
+            index.apply(change);
+        }
+        index
+    }
+
+    #[test]
+    fn a_created_file_is_found() {
+        let index = after(
+            index(&[(30, ROOT, "docs", true)]),
+            &[change(40, 30, "New.txt", CREATED)],
+        );
+
+        assert_eq!(paths(&index, "new"), [r"C:\docs\New.txt"]);
+        assert!(!index.search("new", 500).hits[0].is_dir);
+    }
+
+    #[test]
+    fn a_created_folder_is_a_folder_and_a_parent() {
+        let folder = Change {
+            is_dir: true,
+            ..change(40, ROOT, "made", CREATED)
+        };
+        let index = after(
+            index(&[]),
+            &[folder, change(41, 40, "in.txt", CREATED | CLOSED)],
+        );
+
+        assert!(index.search("made", 500).hits[0].is_dir);
+        assert_eq!(paths(&index, "in.txt"), [r"C:\made\in.txt"]);
+    }
+
+    #[test]
+    fn a_deleted_file_is_gone() {
+        let index = after(
+            index(&[(30, ROOT, "a.txt", false), (31, ROOT, "b.txt", false)]),
+            &[
+                change(30, ROOT, "a.txt", DELETED | CLOSED),
+                change(77, ROOT, "never-seen.txt", DELETED | CLOSED),
+            ],
+        );
+
+        assert_eq!(paths(&index, ".txt"), [r"C:\b.txt"]);
+        assert_eq!(index.entries(), 1);
+    }
+
+    #[test]
+    fn a_renamed_file_is_found_under_its_new_name_only() {
+        let index = after(
+            index(&[(30, ROOT, "a.txt", false)]),
+            &[
+                change(30, ROOT, "a.txt", RENAMED_FROM),
+                change(30, ROOT, "b.txt", RENAMED_FROM | RENAMED_TO),
+                change(30, ROOT, "b.txt", RENAMED_FROM | RENAMED_TO | CLOSED),
+            ],
+        );
+
+        assert_eq!(paths(&index, ".txt"), [r"C:\b.txt"]);
+        assert_eq!((index.entries(), index.aliases()), (1, 0));
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_case_is_shown_as_typed() {
+        let index = after(
+            index(&[(30, ROOT, "readme.txt", false)]),
+            &[
+                change(30, ROOT, "readme.txt", RENAMED_FROM),
+                change(30, ROOT, "README.txt", RENAMED_FROM | RENAMED_TO),
+            ],
+        );
+
+        assert_eq!(paths(&index, "readme"), [r"C:\README.txt"]);
+    }
+
+    #[test]
+    fn a_moved_file_is_found_in_its_new_folder() {
+        let index = after(
+            index(&[
+                (30, ROOT, "from", true),
+                (31, ROOT, "to", true),
+                (32, 30, "f.txt", false),
+            ]),
+            &[
+                change(32, 30, "f.txt", RENAMED_FROM),
+                change(32, 31, "f.txt", RENAMED_FROM | RENAMED_TO),
+            ],
+        );
+
+        assert_eq!(paths(&index, "f.txt"), [r"C:\to\f.txt"]);
+    }
+
+    #[test]
+    fn renaming_a_folder_moves_everything_under_it() {
+        let folder = |name, reason| Change {
+            is_dir: true,
+            ..change(30, ROOT, name, reason)
+        };
+        let index = after(
+            index(&[
+                (30, ROOT, "old", true),
+                (31, 30, "x", true),
+                (32, 31, "f.txt", false),
+            ]),
+            &[
+                folder("old", RENAMED_FROM),
+                folder("new", RENAMED_FROM | RENAMED_TO),
+            ],
+        );
+
+        assert_eq!(paths(&index, "f.txt"), [r"C:\new\x\f.txt"]);
+        assert_eq!(paths(&index, r"old\ f.txt"), [] as [&str; 0]);
+        assert!(index.search("new", 500).hits[0].is_dir);
+    }
+
+    #[test]
+    fn replaying_a_change_already_in_the_index_changes_nothing() {
+        // The journal is read from a position taken before the file table, so
+        // the first changes applied are often ones the table already showed.
+        let start = || index(&[(30, ROOT, "made.txt", false), (31, ROOT, "b.txt", false)]);
+        let replayed = after(
+            start(),
+            &[
+                change(30, ROOT, "made.txt", CREATED),
+                change(30, ROOT, "made.txt", CREATED | CLOSED),
+                change(31, ROOT, "a.txt", RENAMED_FROM),
+                change(31, ROOT, "b.txt", RENAMED_FROM | RENAMED_TO),
+                change(31, ROOT, "b.txt", RENAMED_FROM | RENAMED_TO | CLOSED),
+                change(32, ROOT, "gone.txt", CREATED),
+                change(32, ROOT, "gone.txt", DELETED | CLOSED),
+            ],
+        );
+
+        assert_eq!(paths(&replayed, ".txt"), paths(&start(), ".txt"));
+        assert_eq!(
+            (replayed.entries(), replayed.aliases()),
+            (start().entries(), start().aliases())
+        );
+    }
+
+    #[test]
+    fn a_reused_record_number_shows_the_new_file() {
+        let index = after(
+            index(&[(30, ROOT, "first.txt", false)]),
+            &[
+                change(30, ROOT, "first.txt", DELETED | CLOSED),
+                change(30, ROOT, "second.txt", CREATED),
+            ],
+        );
+
+        assert_eq!(paths(&index, ".txt"), [r"C:\second.txt"]);
+    }
+
+    #[test]
+    fn a_record_past_the_table_grows_the_index() {
+        // `index` makes a table of 100 records.
+        let index = after(
+            index(&[]),
+            &[
+                change(100, ROOT, "just-past.txt", CREATED),
+                change(5000, ROOT, "further-past.txt", CREATED),
+                change(1 << 40, ROOT, "absurdly-past.txt", CREATED),
+                change(30, 1 << 40, "absurd-parent-past.txt", CREATED),
+            ],
+        );
+
+        assert_eq!(
+            paths(&index, "past"),
+            [r"C:\just-past.txt", r"C:\further-past.txt"]
+        );
+        assert_eq!(index.slots.len(), 5001);
+    }
+
+    #[test]
+    fn a_new_hard_link_is_a_second_name() {
+        let index = after(
+            index(&[(30, ROOT, "a", true), (40, ROOT, "one.txt", false)]),
+            &[
+                change(40, 30, "two.txt", LINK_CHANGED),
+                change(40, 30, "two.txt", LINK_CHANGED | CLOSED),
+            ],
+        );
+
+        assert_eq!(paths(&index, ".txt"), [r"C:\one.txt", r"C:\a\two.txt"]);
+    }
+
+    #[test]
+    fn a_removed_hard_link_leaves_the_other_names() {
+        // Making a link is reported when made and again at close; removing
+        // one is reported once, already closed.
+        let linked = || {
+            after(
+                index(&[(40, ROOT, "one.txt", false)]),
+                &[
+                    change(40, ROOT, "two.txt", LINK_CHANGED),
+                    change(40, ROOT, "two.txt", LINK_CHANGED | CLOSED),
+                ],
+            )
+        };
+
+        let second_removed = after(
+            linked(),
+            &[change(40, ROOT, "two.txt", LINK_CHANGED | CLOSED)],
+        );
+        let first_removed = after(
+            linked(),
+            &[change(40, ROOT, "one.txt", LINK_CHANGED | CLOSED)],
+        );
+
+        assert_eq!(paths(&second_removed, ".txt"), [r"C:\one.txt"]);
+        assert_eq!(paths(&first_removed, ".txt"), [r"C:\two.txt"]);
+        assert_eq!((first_removed.entries(), first_removed.aliases()), (1, 0));
+    }
+
+    #[test]
+    fn deleting_a_file_removes_all_its_names() {
+        let index = after(
+            index(&[(40, ROOT, "one.txt", false), (41, ROOT, "keep.txt", false)]),
+            &[
+                change(40, ROOT, "two.txt", LINK_CHANGED),
+                change(41, ROOT, "kept-too.txt", LINK_CHANGED),
+                change(40, ROOT, "two.txt", DELETED | CLOSED),
+            ],
+        );
+
+        assert_eq!(paths(&index, ".txt"), [r"C:\keep.txt", r"C:\kept-too.txt"]);
+    }
+
+    #[test]
+    fn the_volumes_own_files_stay_out() {
+        let index = after(
+            index(&[]),
+            &[
+                change(8, ROOT, "$BadClus", CREATED),
+                change(30, 11, "$UsnJrnl", CREATED),
+            ],
+        );
+
+        assert_eq!(paths(&index, "$"), [] as [&str; 0]);
     }
 }

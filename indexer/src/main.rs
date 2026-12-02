@@ -7,6 +7,7 @@
 //!          indexer CD 500 "annual report" "papers\ .pdf"
 
 mod index;
+mod journal;
 mod record;
 mod serve;
 mod volume;
