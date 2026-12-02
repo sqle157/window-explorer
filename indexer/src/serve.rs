@@ -92,7 +92,7 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// The SID of the user this process runs as, in its `S-1-â€¦` text form.
+/// The SID of the user this process runs as, in its `S-1-…` text form.
 fn user_sid() -> Result<String> {
     let mut token: HANDLE = std::ptr::null_mut();
     // SAFETY: the pseudo-handle of this process is always valid, and `token`
