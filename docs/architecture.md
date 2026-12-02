@@ -26,7 +26,7 @@ Cloud drives, FTP, MTP phones, Git integration, file tagging, content (full-text
 | 5 | English UI, dark theme first | assumed |
 | 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | spike it (milestone 2, first task) |
 | 7 | A linear scan over ~2M in-memory filenames answers a query in under 50 ms, so no index structure is needed | spike it (same spike) |
-| 8 | A virtualised list in WebView2 scrolls a 100k-entry folder smoothly | spike it (milestone 1) |
+| 8 | A virtualised list in WebView2 scrolls a 100k-entry folder smoothly | measured 2026-12-02, holds: 100k files, release build — scrolling 8.3 ms median / 12 ms worst frame with 23 rows in the DOM; folder load 330–680 ms from request to first rows (one JSON response). Debug builds take ~1.5 s for the same load. |
 | 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | assumed |
 
 ## Shape
@@ -59,7 +59,7 @@ Why not elevate the whole app: Windows blocks drag-and-drop between elevated and
 | UAC declined, or the indexer crashes | App works fully; search falls back to walking the current folder tree and says so. |
 | USN journal wrapped or deleted while the app was closed | Indexer re-enumerates from scratch. No persisted index in v1, so nothing can go stale. |
 | Folder changes behind the UI | `ReadDirectoryChangesW` watcher on visible folders; a missed event is fixed by F5. |
-| Huge folder | Listing streams to the UI in chunks; the DOM only ever holds the visible rows. |
+| Huge folder | The DOM only ever holds the visible rows. The listing arrives as one response: measured at about a third of a second for 100k files, so chunked streaming is deferred. |
 
 ### Expensive to reverse
 
@@ -98,6 +98,7 @@ One Rust crate (`src-tauri`) for now. The indexer becomes a second binary in the
 
 | Deferred | What would resolve it |
 |---|---|
+| Streaming a folder listing in chunks | A real folder taking visibly long to appear; 100k files loads in ~0.3–0.7 s without it. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
 | Archive library choice | Milestone 6; decided against the formats actually needed. |
