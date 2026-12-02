@@ -230,37 +230,43 @@ Known limits:
 
 ### Slice 6: following the disk (2026-12-02)
 
-While serving, the indexer follows each volume's change journal: one thread per drive blocks in `FSCTL_READ_USN_JOURNAL` and applies what comes back to that drive's index, which sits behind a read-write lock. The position is taken (`FSCTL_QUERY_USN_JOURNAL`) before the file table is read, and the changes are applied so that replaying one the table already showed does nothing.
+While serving, the indexer follows each volume's change journal: one thread per drive polls `FSCTL_READ_USN_JOURNAL` and applies what comes back to that drive's index, which sits behind a read-write lock. Each poll opens the volume, reads without waiting and closes it again, pausing 0.3 s after a read that brought nothing; a volume kept open all session could not be checked, dismounted or safely removed. The position is taken (`FSCTL_QUERY_USN_JOURNAL`) before the file table is read, and the changes are applied so that replaying one the table already showed does nothing.
 
 - The journal is only read. The indexer never creates, resizes or deletes one. **A volume without a journal stays the snapshot taken at startup**; the indexer says so on its error output, which nobody sees while the app starts it hidden.
 - A change is applied from the journal record alone (record number, parent, name, folder flag, reason): created or renamed-to adds a name, renamed-from removes that name, deleted removes every name of the record. Renaming a folder moves everything under it for free, because paths are built from parent links.
 - Journal bytes are parsed like file records: every read bounds-checked, a record that does not fit ends the batch.
-- If the journal no longer holds our position (wrapped, deleted, recreated), the drive is read again from scratch and its index swapped in; a second failure straight after a reload stops following instead of looping.
+- If the journal no longer holds our position (wrapped, deleted, recreated), the drive is read again from scratch and its index swapped in; a second failure straight after a reload stops following instead of looping. The journal's id is not compared by hand: a recreated journal answers the old id with "invalid parameter" (87), which counts as lost.
+- The index grows by at most about a million records past the file table it was loaded with; a change for a record number beyond that, or removed names piling up past 3 GiB, makes the follower read the drive again, which sizes the index to the table as it now is and keeps only the live names.
 - **Hard links**: making and removing a link write the same record (the link's name, "hard link change | close" — read from a real journal with `fsutil usn readjournal`). So a name the record already has is taken as removed, one it lacks as made.
 
-Seen running (debug app, release indexer; each time is from the change on disk to the first search showing it, and includes the search itself, 0.1–0.25 s on this loaded machine):
+Seen running (debug app, release indexer; each time is from the change on disk to the first search showing it, and includes the poll pause of up to 0.3 s and the search itself, 0.1–0.25 s on this loaded machine):
 
 | Change on C: | Result |
 |---|---|
 | File created while the index was still loading | found once serving |
-| File created | found, 0.26 s |
-| Renamed | new name found, old name gone, 0.25 s |
-| Moved into a subfolder; that folder renamed | path follows each time, 0.24–0.28 s |
+| File created | found, 0.46 s |
+| Renamed | new name found, old name gone, 0.70 s |
+| Moved into a subfolder; that folder renamed | path follows each time, 0.43–0.61 s |
 | Hard link made, then removed | two names, then one |
 | First name removed while a link remains | the link is still found |
-| Deleted | gone, 0.28 s |
-| 20,000 files created, then deleted | the last one found 0.18 s after the loop; all gone 0.28 s after the delete; search kept answering |
-| Indexer memory (working set) | 353 MB after loading 4.87M names, 354 MB after the 20,000 |
+| Deleted | gone, 0.39 s |
+| 20,000 files created, then deleted | the last one found 0.49 s after the loop; all gone 0.52 s after the delete; search kept answering |
+| Indexer memory (working set) | 354 MB after loading, 355 MB after the 20,000 |
+| App closed | the indexer was gone within 2 s |
 
 | Not seen | Why |
 |---|---|
 | Changes on D: | D: keeps no change journal on this machine ("Error 1179: The volume change journal is not active"), so it stays a startup snapshot: a file created there was not found. `fsutil usn createjournal` on D: from an elevated prompt would turn it on; that is a write to the volume and left to the user. |
 | Reload after a lost journal | Cannot be provoked without deleting a journal. Only the decision is tested. |
+| Reload of an index the drive outgrew | Needs a million new file records or 3 GiB of names. Only the index's side (it reports itself worn) is tested. |
+| A hard-link change while another program holds the file open | Not tried: the rule counts the change at the "close" record, which then comes later. |
 
 Known limits:
 - A hard link made or removed during the seconds the file table is being read can come out the wrong way round until the next start.
 - A file renamed twice through one open handle keeps its middle name until the next start.
 - Removed names are not reclaimed from memory until a reload.
+- A volume that cannot be opened for one poll (locked by `chkdsk /f`, a format, BitLocker) is no longer followed for the rest of the session; retrying the open would fix it.
+- The file table is read past the cache. A change still unwritten at the moment the journal position is taken, and not touched again, could be missed until the next start. Not observed; replaying older journal history would close it but widens the hard-link window above.
 - The app cannot tell the user that a drive is not being followed.
 
 Milestone 2 is complete with this slice.

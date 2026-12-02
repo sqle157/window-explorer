@@ -27,7 +27,7 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 - Startup: `main.rs` → `explorer_lib::run()` → Tauri window "Explorer" → WebView2 loads `index.html` → `main.tsx` → `App`. In parallel: `indexer::start` → UAC prompt → `indexer serve <app pid>` loads every fixed drive (4–5 s) and serves the pipe; it exits when the app does.
 - Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
 - Search: typing in the search box → 150 ms pause → `search` command → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
-- Keeping current: per drive, `Journal::open` (before the file table is read) → `journal::follow` blocks on the volume's change journal → `Index::apply` under that drive's write lock; queries take read locks. A drive without a journal stays a startup snapshot.
+- Keeping current: per drive, `Journal::open` (before the file table is read) → `journal::follow` polls the volume's change journal (volume opened per poll, 0.3 s pause when idle) → `Index::apply` under that drive's write lock; queries take read locks. A drive without a journal stays a startup snapshot.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->
