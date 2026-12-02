@@ -1,20 +1,34 @@
 pub mod listing;
 
 use std::path::Path;
-use tauri_plugin_opener::OpenerExt;
 
-// `async` keeps a slow folder read off the main thread.
-#[tauri::command(async)]
-fn list_dir(path: Option<String>) -> Result<listing::Listing, String> {
-    listing::list_dir(path.as_deref().map(Path::new)).map_err(|e| e.to_string())
+// On a blocking thread: a dead network share can hold a folder read for tens
+// of seconds, and that must not stall the async runtime other commands share.
+#[tauri::command]
+async fn list_dir(path: Option<String>) -> Result<listing::Listing, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        listing::list_dir(path.as_deref().map(Path::new)).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The path, if it is something `open_path` may hand to the shell: an existing
+/// file named by a full path. The shell would otherwise also launch URI
+/// schemes (`ms-settings:`) and resolve relative names, which no caller needs.
+fn openable(path: &str) -> Result<&Path, String> {
+    let file = Path::new(path);
+    if file.is_absolute() && file.is_file() {
+        Ok(file)
+    } else {
+        Err(format!("Not a file that can be opened: {path}"))
+    }
 }
 
 /// Opens a file with its default app.
 #[tauri::command]
-fn open_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    app.opener()
-        .open_path(path, None::<&str>)
-        .map_err(|e| e.to_string())
+fn open_path(path: String) -> Result<(), String> {
+    tauri_plugin_opener::open_path(openable(&path)?, None::<&str>).map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -24,4 +38,30 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![list_dir, open_path])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_to_open_a_uri_scheme() {
+        assert!(openable("ms-settings:").is_err());
+    }
+
+    #[test]
+    fn refuses_to_open_a_relative_path() {
+        assert!(openable("Cargo.toml").is_err());
+    }
+
+    #[test]
+    fn refuses_to_open_a_folder() {
+        assert!(openable(&std::env::temp_dir().to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn allows_an_existing_file() {
+        let file = std::env::current_exe().unwrap();
+        assert!(openable(&file.to_string_lossy()).is_ok());
+    }
 }

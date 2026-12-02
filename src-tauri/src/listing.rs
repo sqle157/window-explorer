@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -20,14 +20,30 @@ pub struct Listing {
     pub entries: Vec<Entry>,
 }
 
+/// A typed path made absolute. A file manager has no meaningful current
+/// folder, so anything relative is refused rather than resolved against
+/// wherever the app was started; a bare `X:` means that drive's root.
+fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
+    if typed.is_absolute() {
+        // `absolute` resolves `..` without the `\\?\` prefix `canonicalize` adds.
+        return std::path::absolute(typed);
+    }
+    match typed.components().collect::<Vec<_>>()[..] {
+        [Component::Prefix(drive)] => Ok(PathBuf::from(drive.as_os_str()).join("\\")),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Enter a full path, such as C:\\Users",
+        )),
+    }
+}
+
 /// Contents of `dir` (the home folder when `None`), folders first, then by name.
 // ponytail: one Vec per folder, no streaming. Fine while a 100k-entry folder
 // lists fast enough (see docs/architecture.md, assumption 8); stream in chunks
 // over a Tauri channel if it stops being.
 pub fn list_dir(dir: Option<&Path>) -> std::io::Result<Listing> {
     let dir = match dir {
-        // `absolute` resolves `..` without the `\\?\` prefix `canonicalize` adds.
-        Some(d) => std::path::absolute(d)?,
+        Some(d) => resolve(d)?,
         None => std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?,
     };
     let mut entries = Vec::new();
@@ -64,7 +80,6 @@ pub fn list_dir(dir: Option<&Path>) -> std::io::Result<Listing> {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
 
     /// A fresh, empty folder unique to one test.
     fn temp(test: &str) -> PathBuf {
@@ -126,6 +141,26 @@ mod tests {
         let listing = listing.unwrap();
         assert_eq!(listing.path, dir.join("sub").to_string_lossy());
         assert_eq!(listing.parent.as_deref(), Some(&*dir.to_string_lossy()));
+    }
+
+    #[test]
+    fn a_bare_drive_letter_means_the_drive_root() {
+        // The drive the tests run on: there `X:` alone means the current
+        // folder to Windows, which is the case that must not leak through.
+        let cwd = std::env::current_dir().unwrap();
+        let drive = cwd.to_string_lossy()[..2].to_string();
+
+        let listing = list_dir(Some(Path::new(&drive))).unwrap();
+
+        assert_eq!(listing.path, format!("{drive}\\"));
+        assert_eq!(listing.parent, None);
+    }
+
+    #[test]
+    fn a_relative_path_is_an_error() {
+        // Would otherwise resolve against wherever the app happened to start.
+        assert!(list_dir(Some(Path::new("src"))).is_err());
+        assert!(list_dir(Some(Path::new("C:src"))).is_err());
     }
 
     #[test]
