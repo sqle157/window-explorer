@@ -62,13 +62,11 @@ fn open_path(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(openable(&path)?, None::<&str>).map_err(|e| e.to_string())
 }
 
-/// Sends files and folders to the Recycle Bin. `false`: the user cancelled.
+/// Sends files and folders to the Recycle Bin. `false`: the user cancelled,
+/// possibly partway.
 #[tauri::command]
 async fn delete(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<bool, String> {
-    let targets = paths
-        .iter()
-        .map(|path| fileops::deletable(path).map(Path::to_path_buf))
-        .collect::<Result<Vec<_>, _>>()?;
+    let targets = fileops::targets(&paths)?;
     // The shell's dialogs belong to this window, so they stay in front of it.
     let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
     tauri::async_runtime::spawn_blocking(move || fileops::recycle(owner, &targets))

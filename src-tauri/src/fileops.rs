@@ -1,7 +1,7 @@
 //! File operations, done by the shell (`IFileOperation`): its Recycle Bin, its
 //! progress and its dialogs, exactly as in Explorer.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -17,16 +17,36 @@ use windows::core::HSTRING;
 pub fn deletable(path: &str) -> Result<&Path, String> {
     let target = Path::new(path);
     // Not `exists()`: a link whose target is gone is still there to delete.
-    if target.is_absolute() && target.parent().is_some() && target.symlink_metadata().is_ok() {
+    // `C:\Windows\..` is a drive too: refused as written, never resolved.
+    let plain = !target
+        .components()
+        .any(|part| matches!(part, Component::ParentDir | Component::CurDir));
+    if plain
+        && target.is_absolute()
+        && target.parent().is_some()
+        && target.symlink_metadata().is_ok()
+    {
         Ok(target)
     } else {
         Err(format!("Not a file or folder that can be deleted: {path}"))
     }
 }
 
+/// What a request to delete `paths` may act on: all of them, or nothing.
+pub fn targets(paths: &[String]) -> Result<Vec<PathBuf>, String> {
+    if paths.is_empty() {
+        return Err("Nothing to delete".into());
+    }
+    paths
+        .iter()
+        .map(|path| deletable(path).map(Path::to_path_buf))
+        .collect()
+}
+
 /// Sends `paths` to the Recycle Bin. The shell asks and reports what it would
-/// in Explorer, in dialogs owned by the window `owner`. `Ok(false)` means
-/// nothing was removed because a dialog was cancelled.
+/// in Explorer, with `owner` as the window its dialogs are for. `Ok(false)`
+/// means the operation was cancelled in one of them; part of it may already
+/// have happened.
 pub fn recycle(owner: isize, paths: &[PathBuf]) -> Result<bool, String> {
     run(
         owner,
@@ -118,6 +138,23 @@ mod tests {
     #[test]
     fn refuses_a_drive_root() {
         assert!(deletable(r"C:\").is_err());
+    }
+
+    #[test]
+    fn refuses_a_drive_root_reached_through_dot_dot() {
+        assert!(deletable(r"C:\..").is_err());
+        assert!(deletable(r"C:\Windows\..").is_err());
+        assert!(deletable(r"C:\.").is_err());
+    }
+
+    #[test]
+    fn refuses_an_empty_list_and_a_list_with_one_bad_path() {
+        let dir = scratch("list");
+        let good = dir.to_string_lossy().into_owned();
+
+        assert!(targets(&[]).is_err());
+        assert!(targets(&[good.clone(), "relative.txt".into()]).is_err());
+        assert_eq!(targets(&[good]), Ok(vec![dir]));
     }
 
     #[test]

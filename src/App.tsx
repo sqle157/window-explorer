@@ -56,6 +56,7 @@ function App() {
   const latestSearch = useRef(0);
   // A walk may still be running in the core for the last search sent.
   const walking = useRef(false);
+  const removing = useRef(false);
   const table = useRef<TableVirtuosoHandle>(null);
 
   async function go(path: string | null, remember = true) {
@@ -123,6 +124,10 @@ function App() {
   }, [query, folder]);
 
   const entries = results?.hits ?? listing?.entries ?? [];
+  // A list that got shorter under the selection (a delete) keeps a row selected.
+  useEffect(() => {
+    setSelected((s) => Math.max(0, Math.min(s, entries.length - 1)));
+  }, [entries.length]);
   const notes = [
     // Without the indexer the core walks the current folder instead of asking it.
     results?.folderOnly && "Showing matches under this folder only",
@@ -137,24 +142,33 @@ function App() {
 
   /// Sends `entry` to the Recycle Bin; the shell asks and reports as it would in Explorer.
   async function remove(entry: Entry) {
+    // One at a time: a second Delete would ask for a file already on its way out.
+    if (removing.current) return;
+    removing.current = true;
+    // The shell may keep a dialog open for as long as it likes; the user can
+    // go elsewhere meanwhile.
+    const before = latest.current;
     try {
-      // False: a shell dialog was cancelled, so nothing changed.
-      if (!(await invoke<boolean>("delete", { paths: [entry.path] }))) return;
-      if (results) {
-        // ponytail: trimmed here rather than searched again, so what was inside
-        // a deleted folder stays listed until the next search.
+      // False: cancelled in a shell dialog, though part may already be gone.
+      const done = await invoke<boolean>("delete", { paths: [entry.path] });
+      // ponytail: results are trimmed rather than searched again, so what was
+      // inside a deleted folder stays listed until the next search.
+      if (done)
         setResults((r) => r && { ...r, hits: r.hits.filter((hit) => hit.path !== entry.path) });
-        setSelected((s) => Math.max(0, Math.min(s, results.hits.length - 2)));
-      } else if (listing) {
-        const request = ++latest.current;
-        const next = await invoke<Listing>("list_dir", { path: listing.path });
-        if (request !== latest.current) return;
-        setListing(next);
-        setSelected((s) => Math.max(0, Math.min(s, next.entries.length - 1)));
-      }
       setError(null);
     } catch (e) {
       setError(String(e));
+    } finally {
+      removing.current = false;
+    }
+    // Another folder was opened since: it is listed already, or about to be.
+    if (before !== latest.current || !listing) return;
+    const request = ++latest.current;
+    try {
+      const next = await invoke<Listing>("list_dir", { path: listing.path });
+      if (request === latest.current) setListing(next);
+    } catch (e) {
+      if (request === latest.current) setError(String(e));
     }
   }
 

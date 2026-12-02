@@ -54,6 +54,7 @@ beforeEach(() => {
     if (cmd === "delete") {
       const paths = (args as { paths: string[] }).paths;
       calls.push([cmd, paths]);
+      await slow.delete;
       if (typeof deleting === "object") throw deleting.fails;
       if (deleting) gone.push(...paths);
       return deleting;
@@ -408,6 +409,76 @@ test("Delete sends the selected entry to the Recycle Bin and lists the folder ag
   expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+test("opening another folder while a delete is still running keeps that folder", async () => {
+  let finish = () => {};
+  slow.delete = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(calls).toContainEqual(["delete", [`${HOME}\\notes.txt`]]));
+
+  await user.dblClick(screen.getByText("Docs"));
+  await screen.findByText("This folder is empty");
+  finish();
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(address()).toBe(`${HOME}\\Docs`);
+  expect(screen.getByText("This folder is empty")).toBeTruthy();
+  expect(calls.filter(([cmd]) => cmd === "list_dir")).toEqual([
+    ["list_dir", null],
+    ["list_dir", `${HOME}\\Docs`],
+  ]);
+});
+
+test("Delete pressed again while a delete is running sends nothing more", async () => {
+  let finish = () => {};
+  slow.delete = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Delete}{Delete}");
+  finish();
+
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+  expect(calls.filter(([cmd]) => cmd === "delete")).toHaveLength(1);
+});
+
+test("after a delete the selection stays on the same row", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-b.txt"));
+
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(screen.queryByText("tri-b.txt")).toBeNull());
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\tri-c.txt`]));
+
+  // The last row gone: the one before it is selected.
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(screen.queryByText("tri-c.txt")).toBeNull());
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\tri-a.txt`]));
+});
+
+test("leaving search while a delete is running still drops the file from the folder", async () => {
+  let finish = () => {};
+  slow.delete = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "doc");
+  await user.click(await screen.findByText(`${HOME}\\Docs`));
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(calls).toContainEqual(["delete", [`${HOME}\\Docs`]]));
+
+  await user.keyboard("{Escape}");
+  await screen.findByText("notes.txt");
+  finish();
+
+  await waitFor(() => expect(screen.queryByText("Docs")).toBeNull());
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+});
+
 test("a cancelled delete changes nothing", async () => {
   deleting = false;
   const user = start();
@@ -418,7 +489,9 @@ test("a cancelled delete changes nothing", async () => {
   await waitFor(() => expect(calls).toContainEqual(["delete", [`${HOME}\\notes.txt`]]));
   expect(screen.getByText("notes.txt")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(calls.filter(([cmd]) => cmd === "list_dir")).toHaveLength(1);
+  // Listed again all the same: a delete cancelled halfway may have removed some of it.
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === "list_dir")).toHaveLength(2));
+  expect(screen.getByText("notes.txt")).toBeTruthy();
 });
 
 test("a failed delete shows why and keeps the entry", async () => {
