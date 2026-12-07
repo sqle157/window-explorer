@@ -451,7 +451,7 @@ Known limits:
 - After a paste the pasted entries are not selected.
 - The paths on the clipboard are taken as they are: they come from whatever program put them there. One written in another form (`\\?\C:\…`, a short name) is not recognised as "already in this folder" and goes to the shell, which shows its own message.
 - If one of the copied files is gone by the time of the paste, nothing is pasted and the error does not name the file.
-- `paste` accepts any existing folder as its target, not only the one on screen: the UI can ask for a move of anything it could already delete into any folder. Name conflicts still go to the shell's dialog.
+- `paste` goes only into a folder `list_dir` answered for recently (the last 8, so a slow listing, and later tabs and panes, do not get a paste refused): the UI picks neither what is pasted nor an arbitrary place for it. Seen running: a folder never listed is refused with "Not a folder that is open here", one just listed takes the paste. A folder left 9 listings ago can no longer be pasted into without opening it again, which the UI never asks for.
 
 ## Deferred
 

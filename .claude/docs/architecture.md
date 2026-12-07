@@ -35,7 +35,7 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 - Rename: F2 turns the selected name into a text field (Enter applies, Escape or clicking away cancels) → `rename` command → `fileops::deletable` and `fileops::named`, a taken name refused, then the shell → the new full path; the folder is listed again with that row selected, or the search hit is patched. A refusal keeps the field open.
 - New folder: Ctrl+Shift+N (not in search results) → `new_folder` command → `fileops::new_folder` → its full path; the folder is listed again, the new row selected and put into rename.
 - Copy, cut: Ctrl+C / Ctrl+X on the selected entries → `copy` command → `fileops::targets`, then `clipboard::put`.
-- Paste: Ctrl+V (not in search results) → `paste` command with the open folder only → `clipboard::take` (the sources are never named by the UI) → `fileops::transfer` (copy or move through the shell; a copy into its own folder gets "name - Copy") → a pasted cut empties the clipboard → the folder is listed again.
+- Paste: Ctrl+V (not in search results) → `paste` command with the open folder only (refused unless `list_dir` answered for that folder among its last 8, `Listed` in `lib.rs`) → `clipboard::take` (the sources are never named by the UI) → `fileops::transfer` (copy or move through the shell; a copy into its own folder gets "name - Copy") → a pasted cut empties the clipboard → the folder is listed again.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->
