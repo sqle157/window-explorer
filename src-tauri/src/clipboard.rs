@@ -168,13 +168,15 @@ pub struct Held {
 /// The file list on the clipboard, if that is what it holds.
 pub fn take(owner: isize) -> Result<Option<Held>, String> {
     let open = Open::new(owner)?;
-    // SAFETY: a plain call.
-    let change = unsafe { GetClipboardSequenceNumber() };
     let Some(paths) = get(&open, CF_HDROP).and_then(|bytes| unpack(&bytes)) else {
         return Ok(None);
     };
     let effect = get(&open, effect_format())
         .and_then(|bytes| Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?)));
+    // After the reads: a program that hands its data over only when asked
+    // (Explorer) may count that as a change.
+    // SAFETY: a plain call.
+    let change = unsafe { GetClipboardSequenceNumber() };
     Ok(Some(Held {
         paths,
         moving: moving(effect),

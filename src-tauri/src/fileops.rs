@@ -164,7 +164,8 @@ fn new_folder_with(
 
 /// Copies or moves `sources` into the folder `dest` as one shell operation.
 /// A copy into the folder a source is already in gets a new name; a move
-/// there is left out. `Ok(false)`: cancelled in a shell dialog.
+/// there is left out. `Ok(false)`: cancelled in a shell dialog, or nothing
+/// was left to do.
 pub fn transfer(
     owner: isize,
     sources: &[PathBuf],
@@ -209,7 +210,7 @@ fn transfer_with(
         })
         .collect();
     if items.is_empty() {
-        return Ok(true);
+        return Ok(false);
     }
     run(
         owner,
@@ -672,7 +673,8 @@ mod tests {
 
         let done = transfer_with(0, &[a.join("a.txt")], &shouted, true, quiet());
 
-        assert_eq!(done, Ok(true));
+        // Not "done": the caller must not take the cut as pasted and forget it.
+        assert_eq!(done, Ok(false));
         assert_eq!(names(&a), ["a.txt", "sub"]);
         assert_eq!(fs::read_to_string(a.join("a.txt")).unwrap(), "one");
     }

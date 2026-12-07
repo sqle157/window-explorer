@@ -112,7 +112,8 @@ async fn new_folder(
 /// or moved if `cut`.
 #[tauri::command]
 async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Result<(), String> {
-    let targets = fileops::targets(&paths)?;
+    let targets = fileops::targets(&paths)
+        .map_err(|_| "Not files or folders that can be copied".to_string())?;
     let owner = owner(&window)?;
     tauri::async_runtime::spawn_blocking(move || clipboard::put(owner, &targets, cut))
         .await
