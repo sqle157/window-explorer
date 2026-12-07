@@ -4,19 +4,52 @@ pub mod indexer;
 pub mod listing;
 pub mod search;
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU64;
 
 // On a blocking thread: a dead network share can hold a folder read for tens
 // of seconds, and that must not stall the async runtime other commands share.
 #[tauri::command]
-async fn list_dir(path: Option<String>) -> Result<listing::Listing, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn list_dir(
+    listed: tauri::State<'_, Listed>,
+    path: Option<String>,
+) -> Result<listing::Listing, String> {
+    let listing = tauri::async_runtime::spawn_blocking(move || {
         listing::list_dir(path.as_deref().map(Path::new)).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    listed.note(&listing.path);
+    Ok(listing)
+}
+
+/// The folders listed most recently: the ones that can be on screen, and so
+/// the only ones a paste may go into.
+#[derive(Default)]
+struct Listed(Mutex<VecDeque<String>>);
+
+impl Listed {
+    /// A few, not one: a slow listing may finish after a newer one, and later
+    /// there will be tabs and two panes.
+    const KEPT: usize = 8;
+
+    fn note(&self, folder: &str) {
+        let folder = folder.to_lowercase();
+        let mut kept = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.retain(|other| *other != folder);
+        kept.push_back(folder);
+        if kept.len() > Self::KEPT {
+            kept.pop_front();
+        }
+    }
+
+    /// Whether `folder` is one of them, whatever its capitals.
+    fn holds(&self, folder: &str) -> bool {
+        let kept = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        kept.contains(&folder.to_lowercase())
+    }
 }
 
 /// Counts searches, so a walk can tell when a newer one has replaced it.
@@ -121,11 +154,21 @@ async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Re
 }
 
 /// Copies or moves the files on the Windows clipboard into the folder `dest`.
-/// What is pasted is never named by the caller. `false`: the clipboard holds
+/// What is pasted is never named by the caller, and `dest` must be a folder
+/// `list_dir` answered for recently. `false`: the clipboard holds
 /// no files, a cut was pasted where it already is, or the user cancelled,
 /// possibly partway.
 #[tauri::command]
-async fn paste(window: tauri::WebviewWindow, dest: String) -> Result<bool, String> {
+async fn paste(
+    window: tauri::WebviewWindow,
+    listed: tauri::State<'_, Listed>,
+    dest: String,
+) -> Result<bool, String> {
+    // Only into a folder this app has shown: the caller picks neither what is
+    // pasted nor an arbitrary place for it.
+    if !listed.holds(&dest) {
+        return Err(format!("Not a folder that is open here: {dest}"));
+    }
     let owner = owner(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(held) = clipboard::take(owner)? else {
@@ -145,6 +188,7 @@ async fn paste(window: tauri::WebviewWindow, dest: String) -> Result<bool, Strin
 pub fn run() {
     tauri::Builder::default()
         .manage(Searches::default())
+        .manage(Listed::default())
         .setup(|_| {
             // Off the main thread: the UAC prompt can sit unanswered for as
             // long as it likes without holding up the window.
@@ -161,6 +205,35 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_paste_may_go_only_into_a_folder_that_was_listed() {
+        let listed = Listed::default();
+        assert!(!listed.holds(r"C:\Users\me"));
+
+        listed.note(r"C:\Users\me");
+
+        assert!(listed.holds(r"C:\Users\me"));
+        assert!(listed.holds(r"c:\users\ME"));
+        assert!(!listed.holds(r"C:\Users\me\Startup"));
+        assert!(!listed.holds(r"C:\Users"));
+        assert!(!listed.holds(""));
+    }
+
+    #[test]
+    fn only_the_most_recent_listings_count() {
+        let listed = Listed::default();
+        listed.note(r"C:\old");
+        for n in 0..Listed::KEPT {
+            listed.note(&format!(r"C:\new{n}"));
+            // Listing the same folder again does not push others out.
+            listed.note(&format!(r"C:\new{n}"));
+        }
+
+        assert!(!listed.holds(r"C:\old"));
+        assert!(listed.holds(r"C:\new0"));
+        assert!(listed.holds(&format!(r"C:\new{}", Listed::KEPT - 1)));
+    }
 
     #[test]
     fn refuses_to_open_a_uri_scheme() {
