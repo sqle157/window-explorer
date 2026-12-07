@@ -63,6 +63,13 @@ let watched: string[];
 let outside: string[];
 // The tab number each `search` was sent for.
 let searchTabs: number[];
+// The pane number each `watch` was sent for, and each `unwatch`.
+let watchedPanes: number[];
+let unwatched: number[];
+// Each `send`: the paths, the folder they go to, and whether they move.
+let sent: [string[], string, boolean][];
+// Set to make `send` fail with this text.
+let sendFails: string | null;
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -82,11 +89,28 @@ beforeEach(() => {
   watched = [];
   outside = [];
   searchTabs = [];
+  watchedPanes = [];
+  unwatched = [];
+  sent = [];
+  sendFails = null;
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
       watched.push((args as { path: string }).path);
+      watchedPanes.push((args as { pane: number }).pane);
       return;
+    }
+    if (cmd === "unwatch") {
+      unwatched.push((args as { pane: number }).pane);
+      return;
+    }
+    if (cmd === "send") {
+      const { paths, dest, moving } = args as { paths: string[]; dest: string; moving: boolean };
+      sent.push([paths, dest, moving]);
+      await slow.send;
+      if (sendFails) throw sendFails;
+      if (moving) gone.push(...paths);
+      return true;
     }
     if (cmd === "copy") {
       const { paths, cut } = args as { paths: string[]; cut: boolean };
@@ -1700,4 +1724,245 @@ test("Back after a Back that was given up on returns to the folder just left", a
   await user.click(screen.getByRole("button", { name: "Back" }));
 
   await waitFor(() => expect(address()).toBe("C:\\"));
+});
+
+// Panes. Each has its own tabs; these look inside one pane at a time.
+type Side = "Left" | "Right";
+const pane = (side: Side) => within(screen.getByRole("group", { name: `${side} pane` }));
+const rightPane = () => screen.queryByRole("group", { name: "Right pane" });
+const paneTabs = (side: Side) => pane(side).getAllByRole("tab").map((tab) => tab.textContent);
+const paneFront = (side: Side) => within(pane(side).getByRole("tabpanel"));
+const paneList = (side: Side) => paneFront(side).getByLabelText("Files");
+const paneAddress = (side: Side) => (paneFront(side).getByLabelText("Address") as HTMLInputElement).value;
+const splitKey = (user: ReturnType<typeof start>) => user.keyboard("{Control>}{Shift>}s{/Shift}{/Control}");
+const sendKey = (user: ReturnType<typeof start>, key: "c" | "x") =>
+  user.keyboard(`{Control>}{Shift>}${key}{/Shift}{/Control}`);
+
+// Two panes: the home folder on the left, Docs on the right with the keyboard.
+async function twoPanes() {
+  const user = start();
+  await screen.findByText("Docs");
+  await splitKey(user);
+  await user.dblClick(await paneFront("Right").findByText("Docs"));
+  await waitFor(() => expect(paneAddress("Right")).toBe(`${HOME}\\Docs`));
+  return user;
+}
+
+test("starts with one pane", async () => {
+  start();
+  await screen.findByText("Docs");
+
+  expect(screen.getAllByRole("tablist")).toHaveLength(1);
+  expect(rightPane()).toBeNull();
+});
+
+test("Ctrl+Shift+S opens a second pane on the current folder and gives it the keyboard", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+
+  await splitKey(user);
+
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["Docs"]));
+  expect(paneTabs("Left")).toEqual(["Docs"]);
+  expect(document.activeElement).toBe(paneList("Right"));
+});
+
+test("Ctrl+Shift+S again closes the second pane and the keyboard returns to the first", async () => {
+  const user = await twoPanes();
+
+  await splitKey(user);
+
+  expect(rightPane()).toBeNull();
+  expect(tabNames()).toEqual(["me"]);
+  expect(document.activeElement).toBe(paneList("Left"));
+  await waitFor(() => expect(unwatched).toEqual([1]));
+});
+
+test("the Split button opens and closes the second pane", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.click(screen.getByRole("button", { name: "Split" }));
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["me"]));
+
+  await user.click(screen.getByRole("button", { name: "Split" }));
+  expect(rightPane()).toBeNull();
+});
+
+test("each pane has its own tabs", async () => {
+  const user = await twoPanes();
+
+  await newTab(user);
+
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["Docs", "Docs"]));
+  expect(paneTabs("Left")).toEqual(["me"]);
+  const selected = () =>
+    pane("Right")
+      .getAllByRole("tab")
+      .findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+  expect(selected()).toBe(1);
+
+  await user.keyboard("{Control>}{Tab}{/Control}");
+
+  expect(selected()).toBe(0);
+  expect(paneTabs("Left")).toEqual(["me"]);
+  expect(document.activeElement).toBe(paneList("Right"));
+});
+
+test("Tab moves the keyboard to the other pane and back", async () => {
+  const user = await twoPanes();
+  expect(document.activeElement).toBe(paneList("Right"));
+
+  await user.keyboard("{Tab}");
+  expect(document.activeElement).toBe(paneList("Left"));
+
+  await user.keyboard("{Tab}");
+  expect(document.activeElement).toBe(paneList("Right"));
+
+  await user.keyboard("{Shift>}{Tab}{/Shift}");
+  expect(document.activeElement).toBe(paneList("Left"));
+});
+
+test("with one pane Tab is left alone", async () => {
+  start();
+  await screen.findByText("Docs");
+
+  // True: nothing took the key, so the keyboard moves on as usual.
+  expect(fireEvent.keyDown(screen.getByLabelText("Files"), { key: "Tab" })).toBe(true);
+});
+
+test("clicking in a pane makes it the active one", async () => {
+  const user = await twoPanes();
+
+  await user.click(paneList("Left"));
+  await newTab(user);
+
+  await waitFor(() => expect(paneTabs("Left")).toEqual(["me", "me"]));
+  expect(paneTabs("Right")).toEqual(["Docs"]);
+});
+
+test("closing the last tab of the second pane closes the pane", async () => {
+  const user = await twoPanes();
+
+  await user.keyboard("{Control>}w{/Control}");
+
+  expect(rightPane()).toBeNull();
+  expect(tabNames()).toEqual(["me"]);
+  expect(document.activeElement).toBe(paneList("Left"));
+});
+
+test("closing the last tab of the first pane leaves a fresh tab there while the second pane stays", async () => {
+  const user = await twoPanes();
+  await user.click(pane("Left").getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(paneTabs("Left")).toEqual(["Users"]));
+
+  await user.keyboard("{Control>}w{/Control}");
+
+  await waitFor(() => expect(paneTabs("Left")).toEqual(["me"]));
+  expect(paneTabs("Right")).toEqual(["Docs"]);
+});
+
+test("each pane's folder is watched under its own number", async () => {
+  await twoPanes();
+
+  await waitFor(() =>
+    expect(watched.map((path, at) => [watchedPanes[at], path])).toEqual([
+      [0, HOME],
+      [1, HOME],
+      [1, `${HOME}\\Docs`],
+    ]),
+  );
+});
+
+test("a change in the folder of the pane without the keyboard is listed there", async () => {
+  const user = await twoPanes();
+  await user.keyboard("{Tab}");
+  expect(document.activeElement).toBe(paneList("Left"));
+
+  outside.push(`${HOME}\\Docs\\arrived.txt`);
+  await emit("folder-changed", `${HOME}\\Docs`);
+
+  await paneFront("Right").findByText("arrived.txt");
+  expect(paneFront("Left").queryByText("arrived.txt")).toBeNull();
+});
+
+test("Ctrl+Shift+C copies the selected entries into the other pane's folder", async () => {
+  const user = await twoPanes();
+  await user.click(paneFront("Left").getByText("notes.txt"));
+  const before = listings();
+
+  await sendKey(user, "c");
+
+  await waitFor(() => expect(sent).toEqual([[[`${HOME}\\notes.txt`], `${HOME}\\Docs`, false]]));
+  // The source lists again.
+  await waitFor(() => expect(listings()).toBeGreaterThan(before));
+  expect(calls[calls.length - 1]).toEqual(["list_dir", HOME]);
+});
+
+test("Ctrl+Shift+X moves the selected entries into the other pane's folder", async () => {
+  const user = await twoPanes();
+  await user.click(paneFront("Left").getByText("notes.txt"));
+
+  await sendKey(user, "x");
+
+  await waitFor(() => expect(sent).toEqual([[[`${HOME}\\notes.txt`], `${HOME}\\Docs`, true]]));
+  await waitFor(() => expect(paneFront("Left").queryByText("notes.txt")).toBeNull());
+});
+
+test("with one pane Ctrl+Shift+C and Ctrl+Shift+X do nothing", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await sendKey(user, "c");
+  await sendKey(user, "x");
+  await new Promise((r) => setTimeout(r));
+
+  expect(sent).toEqual([]);
+});
+
+test("a copy to the other pane that fails shows why", async () => {
+  const user = await twoPanes();
+  sendFails = "Access is denied.";
+  await user.click(paneFront("Left").getByText("notes.txt"));
+
+  await sendKey(user, "c");
+
+  expect((await paneFront("Left").findByRole("alert")).textContent).toBe("Access is denied.");
+  expect(paneFront("Right").queryByRole("alert")).toBeNull();
+});
+
+test("Ctrl+Shift+C while another operation is running in that tab does nothing", async () => {
+  const user = await twoPanes();
+  let finish = () => {};
+  slow.delete = new Promise((resolve) => (finish = resolve));
+  await user.click(paneFront("Left").getByText("notes.txt"));
+  await user.keyboard("{Delete}");
+
+  await sendKey(user, "c");
+  finish();
+
+  await waitFor(() => expect(paneFront("Left").queryByText("notes.txt")).toBeNull());
+  expect(sent).toEqual([]);
+});
+
+test("Ctrl+Shift+C sends search hits too", async () => {
+  const user = await twoPanes();
+  await user.type(paneFront("Left").getByLabelText("Search"), "tri");
+  await user.click(await paneFront("Left").findByText("tri-b.txt"));
+
+  await sendKey(user, "c");
+
+  await waitFor(() => expect(sent).toEqual([[[`${HOME}\\tri-b.txt`], `${HOME}\\Docs`, false]]));
+});
+
+test("Ctrl+Shift+C in a text field is left to the field", async () => {
+  const user = await twoPanes();
+  await user.click(paneFront("Left").getByText("notes.txt"));
+  await user.click(paneFront("Left").getByLabelText("Address"));
+
+  await sendKey(user, "c");
+  await new Promise((r) => setTimeout(r));
+
+  expect(sent).toEqual([]);
 });

@@ -45,18 +45,27 @@ const components: TableComponents<Entry, RowContext> = {
   ),
 };
 
-/// One tab: a folder with its own history, selection and search. All tabs stay
-/// in the page; only the active one is shown, watched by the core, and told
-/// of changes.
+/// One tab: a folder with its own history, selection and search. All of a
+/// pane's tabs stay in the page; only the one in front is shown, watched by
+/// the core, and told of changes.
 function Tab({
   id,
+  pane,
   start,
   active,
+  other,
+  onSwitch,
   onPath,
 }: {
   id: number;
+  pane: number;
   start: string | null;
+  /// In front in its pane.
   active: boolean;
+  /// The folder in front in the other pane, if there is one.
+  other: string | null;
+  /// Moves the keyboard to the other pane, when there is one.
+  onSwitch?: () => void;
   onPath: (path: string) => void;
 }) {
   const live = useRef(active);
@@ -290,7 +299,7 @@ function Tab({
   // One it cannot watch (some network shares) is still listed again by F5.
   useEffect(() => {
     if (!folder) return;
-    if (live.current) invoke("watch", { path: folder }).catch(() => {});
+    if (live.current) invoke("watch", { pane, path: folder }).catch(() => {});
     onPath(folder);
   }, [folder]);
 
@@ -305,7 +314,7 @@ function Tab({
       // Still there (after going away: removed and made again, as a build
       // does to its output folder), and still the tab in front.
       if (watch && listed && live.current && view.current.listing?.path === open.path)
-        invoke("watch", { path: open.path }).catch(() => {});
+        invoke("watch", { pane, path: open.path }).catch(() => {});
     });
   };
   // A tab that is closed stops the folder walk still running for it: no
@@ -317,7 +326,7 @@ function Tab({
     },
     [],
   );
-  // Coming to the front: what changed meanwhile is listed, and the core's one
+  // Coming to the front: what changed meanwhile is listed, and the pane's
   // watch moves here.
   const wasActive = useRef(active);
   useEffect(() => {
@@ -433,6 +442,30 @@ function Tab({
     working.current = false;
   }
 
+  /// Copies the selected entries into the folder in front in the other pane,
+  /// or moves them; the shell shows progress and asks, as for a paste. The
+  /// clipboard is left alone.
+  async function send(moving: boolean) {
+    const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+    if (other === null || paths.length === 0 || working.current) return;
+    working.current = true;
+    const before = latest.current;
+    try {
+      // False: nothing to do, or cancelled in a shell dialog, though part may
+      // already be there.
+      const done = await invoke<boolean>("send", { paths, dest: other, moving });
+      // As for a delete: hits that moved away are trimmed, not searched again.
+      if (done && moving)
+        setResults((r) => r && { ...r, hits: r.hits.filter((hit) => !paths.includes(hit.path)) });
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+    // The other pane hears of it from its own watch.
+    await refresh(before);
+    working.current = false;
+  }
+
   function up() {
     if (listing?.parent) go(listing.parent);
   }
@@ -485,6 +518,10 @@ function Tab({
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") copy(false);
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "x") copy(true);
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "v") paste();
+    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "c") send(false);
+    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "x") send(true);
+    // With two panes Tab goes to the other one's list; Ctrl+Tab is the tabs'.
+    else if (e.key === "Tab" && !e.ctrlKey && !e.altKey && onSwitch) onSwitch();
     else if (e.key === "Enter" && entry) open(entry);
     else if (e.key === "Delete") remove();
     else if (e.key === "F2" && entry) {
@@ -604,10 +641,39 @@ function title(path: string | null) {
   return name && !name.endsWith(":") ? name : path;
 }
 
-function App() {
-  const [tabs, setTabs] = useState<Open[]>([{ id: 0, start: null, path: null }]);
-  const [front, setFront] = useState(0);
-  const ids = useRef(1);
+/// One pane: a row of tabs and the tab in front. The window shows one, or two
+/// side by side; the one with the keyboard is the active one.
+function Pane({
+  pane,
+  active,
+  start,
+  other,
+  ids,
+  onFront,
+  onSwitch,
+  onEmpty,
+  split,
+  onSplit,
+}: {
+  pane: number;
+  active: boolean;
+  /// The folder its first tab opens on.
+  start: string | null;
+  /// The folder in front in the other pane, if there is one.
+  other: string | null;
+  /// The window's tab counter: the core tells searches apart by tab number.
+  ids: { current: number };
+  onFront: (path: string | null) => void;
+  /// Moves the keyboard to the other pane, when there is one.
+  onSwitch?: () => void;
+  /// Its last tab was closed. Without it the pane keeps a fresh tab instead.
+  onEmpty?: () => void;
+  split: boolean;
+  /// Given to the pane that shows the Split button.
+  onSplit?: () => void;
+}) {
+  const [tabs, setTabs] = useState<Open[]>(() => [{ id: ids.current++, start, path: null }]);
+  const [front, setFront] = useState(() => tabs[0].id);
   const panels = useRef<HTMLDivElement>(null);
 
   /// A new tab at the end, on the folder the tab in front is in.
@@ -620,11 +686,13 @@ function App() {
   }
 
   /// Closes a tab. The tab after the one in front takes its place, or the one
-  /// before; the last tab closed leaves a fresh one on the home folder.
+  /// before; the last tab closed closes the pane, or leaves a fresh one on the
+  /// home folder.
   function close(id: number) {
     const at = tabs.findIndex((tab) => tab.id === id);
     const rest = tabs.filter((tab) => tab.id !== id);
     if (rest.length === 0) {
+      if (onEmpty) return onEmpty();
       const fresh = ids.current++;
       setTabs([{ id: fresh, start: null, path: null }]);
       setFront(fresh);
@@ -640,13 +708,13 @@ function App() {
     setFront(tabs[(at + by + tabs.length) % tabs.length].id);
   }
 
-  const keys = useRef({ add, close, step, front });
-  keys.current = { add, close, step, front };
+  const keys = useRef({ add, close, step, front, active });
+  keys.current = { add, close, step, front, active };
   useEffect(() => {
     // On the window, before anything else sees the key: they work from the
-    // text fields too.
+    // text fields too. Only the pane with the keyboard answers.
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || e.altKey) return;
+      if (!keys.current.active || !e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
       if (key === "t" && !e.shiftKey) keys.current.add();
       else if (key === "w" && !e.shiftKey) keys.current.close(keys.current.front);
@@ -655,7 +723,11 @@ function App() {
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      // The pane is closing: the core stops watching for it.
+      invoke("unwatch", { pane }).catch(() => {});
+    };
   }, []);
 
   // The list of the tab in front takes the keyboard whenever that tab changes:
@@ -669,8 +741,17 @@ function App() {
     seen.current = now;
   }, [front, tabs.length]);
 
+  // The folder in front here is where the other pane copies and moves to.
+  const path = tabs.find((tab) => tab.id === front)?.path ?? null;
+  useEffect(() => onFront(path), [path]);
+
   return (
-    <main>
+    <div
+      role="group"
+      aria-label={pane === 0 ? "Left pane" : "Right pane"}
+      className={active ? "pane active" : "pane"}
+      data-pane={pane}
+    >
       <div className="tabs" role="tablist">
         {tabs.map((tab) => (
           <span key={tab.id} className={tab.id === front ? "tab front" : "tab"}>
@@ -685,18 +766,88 @@ function App() {
         <button aria-label="New tab" onClick={add}>
           +
         </button>
+        {onSplit && (
+          <button className="split" aria-pressed={split} title="Two panes (Ctrl+Shift+S)" onClick={onSplit}>
+            Split
+          </button>
+        )}
       </div>
       <div className="panels" ref={panels}>
         {tabs.map((tab) => (
           <Tab
             key={tab.id}
             id={tab.id}
+            pane={pane}
             start={tab.start}
             active={tab.id === front}
+            other={other}
+            onSwitch={onSwitch}
             onPath={(path) => setTabs((all) => all.map((one) => (one.id === tab.id ? { ...one, path } : one)))}
           />
         ))}
       </div>
+    </div>
+  );
+}
+
+function App() {
+  const [split, setSplit] = useState(false);
+  // The pane the keyboard is in, or was in last.
+  const [active, setActive] = useState(0);
+  // The folder in front in each pane.
+  const [fronts, setFronts] = useState<(string | null)[]>([null, null]);
+  const ids = useRef(0);
+  const panes = useRef<HTMLElement>(null);
+
+  const focus = (pane: number) =>
+    panes.current?.querySelector<HTMLElement>(`[data-pane="${pane}"] section:not([hidden]) .files`)?.focus();
+
+  useEffect(() => {
+    // On the window, like the tab keys.
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || !e.shiftKey || e.altKey || e.key.toLowerCase() !== "s") return;
+      e.preventDefault();
+      setSplit((now) => !now);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // A pane that opens takes the keyboard; when it closes the first one does.
+  // Not at the start, when nothing has changed yet.
+  const was = useRef(split);
+  useEffect(() => {
+    if (split !== was.current) focus(split ? 1 : 0);
+    if (!split) setActive(0);
+    was.current = split;
+  }, [split]);
+
+  const activate = (e: React.SyntheticEvent) =>
+    setActive(Number((e.target as HTMLElement).closest<HTMLElement>("[data-pane]")?.dataset.pane ?? 0));
+
+  return (
+    <main
+      ref={panes}
+      // The active pane is the one with the keyboard, or clicked in last.
+      onFocus={activate}
+      onMouseDown={activate}
+    >
+      {(split ? [0, 1] : [0]).map((pane) => (
+        <Pane
+          key={pane}
+          pane={pane}
+          active={active === pane}
+          // The second pane opens on the folder the first one is in.
+          start={pane === 0 ? null : fronts[0]}
+          other={split ? fronts[1 - pane] : null}
+          ids={ids}
+          onFront={(path) => setFronts((all) => all.map((one, at) => (at === pane ? path : one)))}
+          onSwitch={split ? () => focus(1 - pane) : undefined}
+          onEmpty={pane === 1 ? () => setSplit(false) : undefined}
+          split={split}
+          onSplit={pane === 0 ? () => setSplit((now) => !now) : undefined}
+        />
+      ))}
     </main>
   );
 }
