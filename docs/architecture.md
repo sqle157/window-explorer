@@ -449,7 +449,9 @@ Known limits:
 - Entries that were cut are not dimmed.
 - A paste goes into the open folder only, not into a selected folder.
 - After a paste the pasted entries are not selected.
-- The paths on the clipboard are taken as they are: they come from whatever program put them there.
+- The paths on the clipboard are taken as they are: they come from whatever program put them there. One written in another form (`\\?\C:\…`, a short name) is not recognised as "already in this folder" and goes to the shell, which shows its own message.
+- If one of the copied files is gone by the time of the paste, nothing is pasted and the error does not name the file.
+- `paste` accepts any existing folder as its target, not only the one on screen: the UI can ask for a move of anything it could already delete into any folder. Name conflicts still go to the shell's dialog.
 
 ## Deferred
 
