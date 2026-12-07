@@ -56,8 +56,12 @@ function App() {
   const latestSearch = useRef(0);
   // A walk may still be running in the core for the last search sent.
   const walking = useRef(false);
-  const removing = useRef(false);
+  // The entry whose name is being edited in place, and the text so far.
+  const [renaming, setRenaming] = useState<{ path: string; text: string } | null>(null);
+  // A delete, rename or new folder is running: one at a time.
+  const working = useRef(false);
   const table = useRef<TableVirtuosoHandle>(null);
+  const scroller = useRef<HTMLElement | null>(null);
 
   async function go(path: string | null, remember = true) {
     const request = ++latest.current;
@@ -72,6 +76,7 @@ function App() {
       setError(null);
       setQuery("");
       setResults(null);
+      setRenaming(null);
     } catch (e) {
       if (request === latest.current) setError(String(e));
     }
@@ -143,8 +148,8 @@ function App() {
   /// Sends `entry` to the Recycle Bin; the shell asks and reports as it would in Explorer.
   async function remove(entry: Entry) {
     // One at a time: a second Delete would ask for a file already on its way out.
-    if (removing.current) return;
-    removing.current = true;
+    if (working.current) return;
+    working.current = true;
     // The shell may keep a dialog open for as long as it likes; the user can
     // go elsewhere meanwhile.
     const before = latest.current;
@@ -159,19 +164,84 @@ function App() {
     } catch (e) {
       setError(String(e));
     }
+    // Not released before the fresh list is in: until then the deleted row is still shown.
+    await refresh(before);
+    working.current = false;
+  }
+
+  /// Lists the open folder again after a file operation started when `latest`
+  /// was `before`, and selects the row for `path` if one is given. Never throws.
+  async function refresh(before: number, path?: string) {
+    // Another folder was asked for since: it is listed already, or about to be.
+    if (before !== latest.current || !listing) return;
     try {
-      // Another folder was asked for since: it is listed already, or about to be.
-      if (before !== latest.current || !listing) return;
       const next = await invoke<Listing>("list_dir", { path: listing.path });
+      if (before !== latest.current) return;
       // Only over the folder it is a fresh copy of. `latest` is left alone,
-      // so a folder still loading from before the delete arrives as asked.
-      if (before === latest.current) setListing((l) => (l?.path === next.path ? next : l));
+      // so a folder still loading from before the operation arrives as asked.
+      setListing((l) => (l?.path === next.path ? next : l));
+      // In results the row keeps its place; in a folder sorting may move it.
+      const index = results ? -1 : next.entries.findIndex((e) => e.path === path);
+      if (index >= 0) {
+        setSelected(index);
+        table.current?.scrollIntoView({ index });
+      }
     } catch (e) {
       if (before === latest.current) setError(String(e));
-    } finally {
-      // Not before the fresh list is in: until then the deleted row is still shown.
-      removing.current = false;
     }
+  }
+
+  function stopRenaming() {
+    setRenaming(null);
+    // The text field is about to go; the list takes the keyboard back.
+    scroller.current?.focus();
+  }
+
+  /// Gives `entry` the name typed into its field.
+  async function rename(entry: Entry) {
+    const name = renaming?.text ?? entry.name;
+    if (name === entry.name) return stopRenaming();
+    if (working.current) return;
+    working.current = true;
+    const before = latest.current;
+    try {
+      // Null: cancelled in a shell dialog.
+      const renamed = await invoke<string | null>("rename", { path: entry.path, name });
+      // shortcut: a renamed hit is patched in place, so what is inside a
+      // renamed folder keeps its old path until the next search.
+      if (renamed)
+        setResults(
+          (r) =>
+            r && {
+              ...r,
+              hits: r.hits.map((hit) => (hit.path === entry.path ? { ...hit, name, path: renamed } : hit)),
+            },
+        );
+      setError(null);
+      stopRenaming();
+      await refresh(before, renamed ?? undefined);
+    } catch (e) {
+      // The field stays open on what was typed, to be corrected.
+      setError(String(e));
+    }
+    working.current = false;
+  }
+
+  /// Makes a folder in the open folder and starts renaming it.
+  async function newFolder() {
+    if (results || !listing || working.current) return;
+    working.current = true;
+    const before = latest.current;
+    try {
+      const made = await invoke<string | null>("new_folder", { parent: listing.path });
+      setError(null);
+      await refresh(before, made ?? undefined);
+      if (made && before === latest.current)
+        setRenaming({ path: made, text: made.slice(made.lastIndexOf("\\") + 1) });
+    } catch (e) {
+      setError(String(e));
+    }
+    working.current = false;
   }
 
   function up() {
@@ -196,6 +266,9 @@ function App() {
     else if (e.key === "ArrowUp") select(selected - 1);
     else if (e.key === "Enter" && entries[selected]) open(entries[selected]);
     else if (e.key === "Delete" && entries[selected]) remove(entries[selected]);
+    else if (e.key === "F2" && entries[selected])
+      setRenaming({ path: entries[selected].path, text: entries[selected].name });
+    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") newFolder();
     else if (e.key === "Backspace") up();
     else return;
     e.preventDefault();
@@ -245,6 +318,7 @@ function App() {
       )}
       <TableVirtuoso
         ref={table}
+        scrollerRef={(element) => (scroller.current = element as HTMLElement | null)}
         className="files"
         aria-label="Files"
         tabIndex={0}
@@ -262,7 +336,32 @@ function App() {
         itemContent={(_, entry) => (
           <>
             <td className={entry.isDir ? "name dir" : "name"}>
-              {entry.name}
+              {renaming?.path === entry.path ? (
+                <input
+                  aria-label="New name"
+                  className="rename"
+                  autoFocus
+                  spellCheck={false}
+                  value={renaming.text}
+                  onChange={(e) => setRenaming({ path: entry.path, text: e.target.value })}
+                  onFocus={(e) => {
+                    // As Explorer does: a file's extension is left out of the selection.
+                    const dot = entry.isDir ? -1 : entry.name.lastIndexOf(".");
+                    e.target.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+                  }}
+                  onBlur={() => setRenaming(null)}
+                  // Nothing typed, clicked or double-clicked here is meant for the list.
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") rename(entry);
+                    else if (e.key === "Escape") stopRenaming();
+                  }}
+                />
+              ) : (
+                entry.name
+              )}
               {results && <span className="where">{entry.path}</span>}
             </td>
             <td>{entry.modifiedMs ? dateFormat.format(entry.modifiedMs) : ""}</td>

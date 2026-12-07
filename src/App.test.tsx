@@ -43,6 +43,15 @@ let slow: Record<string, Promise<void>>;
 let deleting: boolean | { fails: string };
 // Paths a `delete` removed; `list_dir` no longer shows them.
 let gone: string[];
+// Old path → new path for each `rename` done; `list_dir` shows the new one.
+let renamed: Record<string, string>;
+// Set to make `rename` fail with this text.
+let renameFails: string | null;
+// Folders `new_folder` made; `list_dir` shows them first in their parent.
+let made: string[];
+
+const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
 
 beforeEach(() => {
   calls = [];
@@ -50,7 +59,23 @@ beforeEach(() => {
   slow = {};
   deleting = true;
   gone = [];
+  renamed = {};
+  renameFails = null;
+  made = [];
   mockIPC(async (cmd, args) => {
+    if (cmd === "rename") {
+      const { path, name } = args as { path: string; name: string };
+      calls.push([cmd, [path, name]]);
+      if (renameFails) throw renameFails;
+      renamed[path] = `${parentOf(path)}\\${name}`;
+      return renamed[path];
+    }
+    if (cmd === "new_folder") {
+      const parent = (args as { parent: string }).parent;
+      calls.push([cmd, parent]);
+      made.push(`${parent}\\New folder`);
+      return `${parent}\\New folder`;
+    }
     if (cmd === "delete") {
       const paths = (args as { paths: string[] }).paths;
       calls.push([cmd, paths]);
@@ -72,7 +97,11 @@ beforeEach(() => {
     await slow[path ?? HOME];
     const listing = disk[path ?? HOME] as { entries: { path: string }[] } | undefined;
     if (!listing) throw "The system cannot find the path specified.";
-    return { ...listing, entries: listing.entries.filter((e) => !gone.includes(e.path)) };
+    const shown = listing.entries
+      .filter((e) => !gone.includes(e.path))
+      .map((e) => (renamed[e.path] ? { ...e, path: renamed[e.path], name: baseName(renamed[e.path]) } : e));
+    const fresh = made.filter((m) => parentOf(m) === (path ?? HOME)).map((m) => dir(baseName(m), m));
+    return { ...listing, entries: [...fresh, ...shown] };
   });
 });
 
@@ -561,4 +590,130 @@ test("Delete in an empty folder does nothing", async () => {
   await user.keyboard("{Delete}");
 
   expect(calls.some(([cmd]) => cmd === "delete")).toBe(false);
+});
+
+const field = () => screen.getByLabelText("New name") as HTMLInputElement;
+
+test("F2 renames the selected entry and keeps it selected", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{F2}");
+  await user.clear(field());
+  await user.keyboard("todo.txt{Enter}");
+
+  expect(await screen.findByText("todo.txt")).toBeTruthy();
+  expect(screen.queryByText("notes.txt")).toBeNull();
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  expect(calls).toContainEqual(["rename", [`${HOME}\\notes.txt`, "todo.txt"]]);
+  // Still the selected row, and the list has the keyboard again.
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\todo.txt`]));
+});
+
+test("F2 selects the name without its extension", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+
+  expect(field().value).toBe("notes.txt");
+  expect([field().selectionStart, field().selectionEnd]).toEqual([0, 5]);
+
+  // A folder has no extension to keep.
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByText("Docs"));
+  await user.keyboard("{F2}");
+  expect([field().selectionStart, field().selectionEnd]).toEqual([0, 4]);
+});
+
+test("Escape while renaming changes nothing", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-b.txt"));
+  await user.keyboard("{F2}");
+  await user.keyboard("x{Escape}");
+
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  expect(calls.some(([cmd]) => cmd === "rename")).toBe(false);
+  // Escape ended the rename only: the search is still up.
+  expect(screen.getByText("tri-b.txt")).toBeTruthy();
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("tri");
+});
+
+test("a refused rename shows why and keeps the field open", async () => {
+  renameFails = "Docs already exists in this folder";
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  await user.clear(field());
+
+  await user.keyboard("Docs{Enter}");
+
+  expect((await screen.findByRole("alert")).textContent).toContain("already exists");
+  expect(field().value).toBe("Docs");
+});
+
+test("keys typed while renaming do not act on the list", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+
+  await user.keyboard("{End}{Backspace}{Delete}{ArrowUp}");
+
+  expect(field().value).toBe("notes.tx");
+  expect(calls).toEqual([["list_dir", null]]);
+  expect(address()).toBe(HOME);
+});
+
+test("a rename left unchanged asks for nothing", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{F2}{Enter}");
+
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  expect(calls).toEqual([["list_dir", null]]);
+});
+
+test("Ctrl+Shift+N makes a folder and starts renaming it", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+
+  await waitFor(() => expect(field().value).toBe("New folder"));
+  expect(calls).toContainEqual(["new_folder", HOME]);
+  expect(field().closest("tr")?.className).toBe("selected");
+  expect([field().selectionStart, field().selectionEnd]).toEqual([0, 10]);
+});
+
+test("Ctrl+Shift+N does nothing while searching", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-b.txt"));
+
+  await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(calls.some(([cmd]) => cmd === "new_folder")).toBe(false);
+});
+
+test("F2 on a search result renames that hit", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-b.txt"));
+
+  await user.keyboard("{F2}");
+  await user.clear(field());
+  await user.keyboard("tri-z.txt{Enter}");
+
+  expect(await screen.findByText("tri-z.txt")).toBeTruthy();
+  expect(screen.queryByText("tri-b.txt")).toBeNull();
+  expect(screen.getByText(`${HOME}\\tri-z.txt`)).toBeTruthy();
+  expect(calls).toContainEqual(["rename", [`${HOME}\\tri-b.txt`, "tri-z.txt"]]);
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("tri");
+  expect(queries).toEqual(["tri"]);
 });

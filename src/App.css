@@ -127,3 +127,9 @@ main {
   padding: 24px 10px;
   color: GrayText;
 }
+
+.files input.rename {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+}
