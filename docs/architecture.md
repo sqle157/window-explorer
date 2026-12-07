@@ -541,6 +541,8 @@ The tab shell of slice 6 is now a `Pane` component and `App` shows one or two. `
 
 In the core, `Watching` holds a watch per pane number (0 or 1) instead of one in all: `watch(pane, path)` replaces that pane's, `unwatch(pane)` ends it when the pane closes. The events are unchanged. The new command `send(paths, dest, moving)` is built from what was there: the rule for named entries that `delete` and `copy` apply (`fileops::targets`), the rule for a target folder that `paste` applies (one this app listed recently), then the same shell operation as a paste (`fileops::transfer`).
 
+Review outcome: the core remembers only the last 8 folders listed, and with two panes the folder showing in one can fall out of that while the other pane is browsed; a copy, move or paste into it was then refused. A folder a pane is watching now counts as open here for as long as it is watched (`open_here`), for `send` and `paste` alike. Covered by a core test; not run again in the app.
+
 Seen running (debug app, a scratch folder with two sub-folders, keys and clicks sent to the page, window 800 px wide):
 
 | Check | Result |
@@ -566,6 +568,7 @@ Known limits:
 - With the same folder in front in both panes, each change is listed once per pane.
 - The other pane learns of a copy or move from its own watch, 300 ms later; a folder that cannot be watched (some network shares) shows it only after F5.
 - A pane closed while its watch request is still on its way can leave that watch running until the pane is opened again; its reports are ignored unless the other pane shows the same folder, which then lists once more than needed.
+- A pane's folder that cannot be watched (some network shares) is still forgotten after 8 other folders are listed; a copy, move or paste into it is then refused until F5 lists it again.
 - Ctrl+Shift+C and Ctrl+Shift+X work from the file list only, and do nothing with one pane or before the other pane has listed a folder.
 - A move of search hits trims them from the results; what was inside a moved folder stays listed until the next search (as for a delete).
 
