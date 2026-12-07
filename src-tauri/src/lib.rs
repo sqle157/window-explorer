@@ -3,6 +3,7 @@ pub mod fileops;
 pub mod indexer;
 pub mod listing;
 pub mod search;
+pub mod session;
 pub mod watch;
 
 use std::collections::{HashMap, VecDeque};
@@ -223,6 +224,32 @@ async fn send(
         .map_err(|e| e.to_string())?
 }
 
+/// Where the session is kept: one fixed file in the app's config folder.
+fn session_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    let folder = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(folder.join("session.json"))
+}
+
+/// The tabs and panes saved last, if there is a session this build can read.
+#[tauri::command]
+async fn session_load(app: tauri::AppHandle) -> Result<Option<session::Session>, String> {
+    let file = session_file(&app)?;
+    tauri::async_runtime::spawn_blocking(move || session::load(&file))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Saves the tabs and panes, in place of the session saved before.
+#[tauri::command]
+async fn session_save(app: tauri::AppHandle, session: session::Session) -> Result<(), String> {
+    let file = session_file(&app)?;
+    tauri::async_runtime::spawn_blocking(move || session::save(&file, &session))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 /// The two panes a window can show.
 const PANES: u32 = 2;
 
@@ -309,6 +336,17 @@ async fn watch(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // First: a second copy of the app hands over here and exits, before
+        // it opens a window, asks for the indexer or reads the session.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager;
+            // The copy already running comes forward instead.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .manage(Searches::default())
         .manage(Listed::default())
         .manage(Watching::default())
@@ -319,8 +357,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, list_dir, new_folder, open_path, paste, rename, search, send, unwatch,
-            watch
+            copy, delete, list_dir, new_folder, open_path, paste, rename, search, send,
+            session_load, session_save, unwatch, watch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -153,10 +153,8 @@ static STARTED: OnceLock<u32> = OnceLock::new();
 /// Starts the indexer elevated, which asks the user through a UAC prompt.
 /// Declined, missing or failed: nothing is started and every search walks
 /// folders, as it does while the indexer is still loading.
-// ponytail: a second copy of the app prompts again and its indexer cannot
-// take the pipe name, so that copy walks folders; one app instance comes
-// with tabs. An indexer that dies is not started again: that would be a
-// UAC prompt out of nowhere.
+// ponytail: an indexer that dies is not started again: that would be a UAC
+// prompt out of nowhere. A button for it is the upgrade.
 pub fn start() {
     let app_dir = std::env::current_exe().ok();
     let found = app_dir.as_deref().and_then(Path::parent).and_then(beside);
