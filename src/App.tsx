@@ -45,6 +45,15 @@ const components: TableComponents<Entry, RowContext> = {
   ),
 };
 
+/// The folder above `path`, going by its text alone; null above a drive.
+function above(path: string): string | null {
+  const trimmed = path.replace(/\\+$/, "");
+  const up = trimmed.slice(0, Math.max(0, trimmed.lastIndexOf("\\")));
+  if (/^[A-Za-z]:$/.test(up)) return `${up}\\`;
+  // Nothing left, or only the slashes a network path starts with.
+  return up.replace(/\\/g, "") ? up : null;
+}
+
 /// One tab: a folder with its own history, selection and search. All of a
 /// pane's tabs stay in the page; only the one in front is shown, watched by
 /// the core, and told of changes.
@@ -137,7 +146,15 @@ function Tab({
   }
 
   useEffect(() => {
-    go(start); // once, on start
+    // Once, on start. A folder from the last session may be gone since: the
+    // nearest one above it that opens takes its place, or the home folder.
+    (async () => {
+      for (let path = start; ; path = above(path)) {
+        const mine = latest.current + 1;
+        // Stops, too, when another folder was asked for meanwhile.
+        if ((await go(path)) || latest.current !== mine || path === null) return;
+      }
+    })();
   }, []);
 
   const folder = listing?.path;
@@ -633,6 +650,9 @@ function Tab({
 }
 
 type Open = { id: number; start: string | null; path: string | null };
+/// A pane as the session keeps it: each tab's folder, and the tab in front.
+type Kept = { tabs: (string | null)[]; front: number };
+type Session = { split: boolean; active: number; panes: Kept[] };
 
 /// What a tab is called: its folder's name, or the whole path for a drive.
 function title(path: string | null) {
@@ -649,7 +669,9 @@ function Pane({
   start,
   other,
   ids,
+  first,
   onFront,
+  onTabs,
   onSwitch,
   onEmpty,
   split,
@@ -659,11 +681,15 @@ function Pane({
   active: boolean;
   /// The folder its first tab opens on.
   start: string | null;
+  /// Or the tabs it starts with, from the last session.
+  first?: Kept;
   /// The folder in front in the other pane, if there is one.
   other: string | null;
   /// The window's tab counter: the core tells searches apart by tab number.
   ids: { current: number };
   onFront: (path: string | null) => void;
+  /// Its tabs changed, or the one in front: what the session keeps of it.
+  onTabs: (kept: Kept) => void;
   /// Moves the keyboard to the other pane, when there is one.
   onSwitch?: () => void;
   /// Its last tab was closed. Without it the pane keeps a fresh tab instead.
@@ -672,8 +698,10 @@ function Pane({
   /// Given to the pane that shows the Split button.
   onSplit?: () => void;
 }) {
-  const [tabs, setTabs] = useState<Open[]>(() => [{ id: ids.current++, start, path: null }]);
-  const [front, setFront] = useState(() => tabs[0].id);
+  const [tabs, setTabs] = useState<Open[]>(() =>
+    (first?.tabs ?? [start]).map((start) => ({ id: ids.current++, start, path: null })),
+  );
+  const [front, setFront] = useState(() => tabs[first?.front ?? 0].id);
   const panels = useRef<HTMLDivElement>(null);
 
   /// A new tab at the end, on the folder the tab in front is in.
@@ -744,6 +772,12 @@ function Pane({
   // The folder in front here is where the other pane copies and moves to.
   const path = tabs.find((tab) => tab.id === front)?.path ?? null;
   useEffect(() => onFront(path), [path]);
+  // A tab still opening is kept as the folder it is opening.
+  const kept = JSON.stringify({
+    tabs: tabs.map((tab) => tab.path ?? tab.start),
+    front: tabs.findIndex((tab) => tab.id === front),
+  });
+  useEffect(() => onTabs(JSON.parse(kept)), [kept]);
 
   return (
     <div
@@ -790,7 +824,33 @@ function Pane({
   );
 }
 
+/// What `session_load` answered, put right where it makes no sense; null if
+/// nothing of it can be used.
+function sane(raw: unknown): Session | null {
+  const from = raw as Partial<Session> | null;
+  if (!Array.isArray(from?.panes)) return null;
+  const panes = from.panes
+    .slice(0, 2)
+    .map((pane): Kept => {
+      const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter(
+        (tab): tab is string | null => tab === null || typeof tab === "string",
+      );
+      return { tabs, front: Number.isInteger(pane?.front) && tabs[pane.front] !== undefined ? pane.front : 0 };
+    })
+    .filter((pane) => pane.tabs.length > 0);
+  if (panes.length === 0) return null;
+  const split = from.split === true && panes.length === 2;
+  return { split, active: split && from.active === 1 ? 1 : 0, panes: split ? panes : [panes[0]] };
+}
+
 function App() {
+  // The last session: not asked for yet (undefined), or none (null).
+  const [last, setLast] = useState<Session | null | undefined>(undefined);
+  // What each pane keeps for the session, as it last reported.
+  const [kept, setKept] = useState<(Kept | null)[]>([null, null]);
+  // The session as last saved, or as loaded, and the saves on their way.
+  const saved = useRef("");
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
   const [split, setSplit] = useState(false);
   // The pane the keyboard is in, or was in last.
   const [active, setActive] = useState(0);
@@ -818,9 +878,42 @@ function App() {
   const was = useRef(split);
   useEffect(() => {
     if (split !== was.current) focus(split ? 1 : 0);
-    if (!split) setActive(0);
+    if (!split) {
+      setActive(0);
+      // The second pane's tabs went with it; opened again, it starts afresh.
+      setKept((all) => [all[0], null]);
+      setLast((session) => session && { ...session, panes: [session.panes[0]] });
+    }
     was.current = split;
   }, [split]);
+
+  useEffect(() => {
+    invoke("session_load")
+      .then(sane, () => null)
+      .then((session) => {
+        saved.current = JSON.stringify(session);
+        // As loaded, not as a pane just opened: the keyboard goes below.
+        was.current = session?.split ?? false;
+        setSplit(was.current);
+        setActive(session?.active ?? 0);
+        setLast(session);
+      });
+  }, []);
+  const ready = last !== undefined;
+  // Two panes brought back: the keyboard goes to the one that had it.
+  useEffect(() => {
+    if (ready && was.current) focus(last?.active ?? 0);
+  }, [ready]);
+
+  // Saved on every change, one save after the other. Not while a pane has yet
+  // to report: that would save the session without it.
+  const shown = (split ? [0, 1] : [0]).map((pane) => kept[pane]);
+  const now = ready && shown.every(Boolean) ? JSON.stringify({ split, active, panes: shown }) : null;
+  useEffect(() => {
+    if (now === null || now === saved.current) return;
+    saved.current = now;
+    saving.current = saving.current.then(() => invoke("session_save", { session: JSON.parse(now) })).catch(() => {});
+  }, [now]);
 
   const activate = (e: React.SyntheticEvent) =>
     setActive(Number((e.target as HTMLElement).closest<HTMLElement>("[data-pane]")?.dataset.pane ?? 0));
@@ -832,13 +925,15 @@ function App() {
       onFocus={activate}
       onMouseDown={activate}
     >
-      {(split ? [0, 1] : [0]).map((pane) => (
+      {(!ready ? [] : split ? [0, 1] : [0]).map((pane) => (
         <Pane
           key={pane}
           pane={pane}
           active={active === pane}
           // The second pane opens on the folder the first one is in.
           start={pane === 0 ? null : fronts[0]}
+          first={last?.panes[pane]}
+          onTabs={(mine) => setKept((all) => all.map((one, at) => (at === pane ? mine : one)))}
           other={split ? fronts[1 - pane] : null}
           ids={ids}
           onFront={(path) => setFronts((all) => all.map((one, at) => (at === pane ? path : one)))}

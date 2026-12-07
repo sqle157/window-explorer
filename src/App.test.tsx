@@ -70,6 +70,12 @@ let unwatched: number[];
 let sent: [string[], string, boolean][];
 // Set to make `send` fail with this text.
 let sendFails: string | null;
+// What `session_load` answers: the session saved last, if any.
+let session: unknown;
+// Set to make `session_load` fail with this text.
+let sessionFails: string | null;
+// Each session `session_save` was given, in order.
+let savedSessions: unknown[];
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -93,11 +99,23 @@ beforeEach(() => {
   unwatched = [];
   sent = [];
   sendFails = null;
+  session = null;
+  sessionFails = null;
+  savedSessions = [];
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
       watched.push((args as { path: string }).path);
       watchedPanes.push((args as { pane: number }).pane);
+      return;
+    }
+    if (cmd === "session_load") {
+      await slow.session;
+      if (sessionFails) throw sessionFails;
+      return session;
+    }
+    if (cmd === "session_save") {
+      savedSessions.push((args as { session: unknown }).session);
       return;
     }
     if (cmd === "unwatch") {
@@ -1977,4 +1995,158 @@ test("after the second pane is closed Ctrl+Shift+C does nothing", async () => {
   await new Promise((r) => setTimeout(r));
 
   expect(sent).toEqual([]);
+});
+
+// The session: tabs and panes saved as they change, and brought back at start.
+const lastSaved = () => savedSessions[savedSessions.length - 1];
+const onePane = (tabs: (string | null)[], front = 0) => ({ split: false, active: 0, panes: [{ tabs, front }] });
+
+test("with no session the app starts on the home folder", async () => {
+  let answer = () => {};
+  slow.session = new Promise((resolve) => (answer = resolve));
+  start();
+  await new Promise((r) => setTimeout(r));
+  // Nothing is shown before the session is known.
+  expect(screen.queryAllByRole("tab")).toHaveLength(0);
+
+  answer();
+
+  await screen.findByText("Docs");
+  expect(tabNames()).toEqual(["me"]);
+});
+
+test("the tabs of the last session come back with the same one in front", async () => {
+  session = onePane([HOME, `${HOME}\\Docs`, "C:\\"], 1);
+  start();
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs", "C:\\"]));
+  expect(frontTab()).toBe(1);
+  expect(frontAddress()).toBe(`${HOME}\\Docs`);
+});
+
+test("two panes come back, each with its tabs, and the same pane active", async () => {
+  session = {
+    split: true,
+    active: 1,
+    panes: [
+      { tabs: [HOME], front: 0 },
+      { tabs: [`${HOME}\\Docs`, "C:\\Users"], front: 1 },
+    ],
+  };
+  const user = start();
+
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["Docs", "Users"]));
+  expect(paneTabs("Left")).toEqual(["me"]);
+  expect(paneAddress("Right")).toBe("C:\\Users");
+
+  await newTab(user);
+
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["Docs", "Users", "Users"]));
+  expect(paneTabs("Left")).toEqual(["me"]);
+});
+
+test("a folder that is gone opens its nearest folder that still exists", async () => {
+  session = onePane([`${HOME}\\Docs\\old\\deeper`]);
+  start();
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a path of which nothing exists opens the home folder", async () => {
+  session = onePane(["Z:\\nothing\\here"]);
+  start();
+
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a session that cannot be loaded starts on the home folder", async () => {
+  sessionFails = "Access is denied.";
+  start();
+
+  await screen.findByText("Docs");
+  expect(tabNames()).toEqual(["me"]);
+});
+
+test("a session that makes no sense is put right", async () => {
+  session = {
+    split: true,
+    active: 1,
+    panes: [
+      { tabs: [HOME, 5, `${HOME}\\Docs`], front: 7 },
+      { tabs: [], front: 0 },
+    ],
+  };
+  start();
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs"]));
+  expect(frontTab()).toBe(0);
+  expect(rightPane()).toBeNull();
+});
+
+test("opening a folder saves the session", async () => {
+  const user = start();
+
+  await user.dblClick(await screen.findByText("Docs"));
+
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([`${HOME}\\Docs`])));
+});
+
+test("opening, switching and closing tabs save the session", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await newTab(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME, HOME], 1)));
+
+  await user.click(screen.getAllByRole("tab")[0]);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME, HOME], 0)));
+
+  await user.keyboard("{Control>}w{/Control}");
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME])));
+});
+
+test("splitting and closing the second pane save the session", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await splitKey(user);
+  await waitFor(() =>
+    expect(lastSaved()).toEqual({
+      split: true,
+      active: 1,
+      panes: [
+        { tabs: [HOME], front: 0 },
+        { tabs: [HOME], front: 0 },
+      ],
+    }),
+  );
+
+  await splitKey(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME])));
+});
+
+test("a tab still opening is saved as the folder it is opening", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  // The new tab's folder never answers, as a dead share would not.
+  slow[`${HOME}\\Docs`] = new Promise(() => {});
+
+  await newTab(user);
+
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([`${HOME}\\Docs`, `${HOME}\\Docs`], 1)));
+});
+
+test("the session as loaded is not saved again until something changes", async () => {
+  session = onePane([HOME, `${HOME}\\Docs`], 1);
+  const user = start();
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs"]));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(savedSessions).toEqual([]);
+
+  await user.click(screen.getAllByRole("tab")[0]);
+
+  await waitFor(() => expect(savedSessions).toEqual([onePane([HOME, `${HOME}\\Docs`], 0)]));
 });
