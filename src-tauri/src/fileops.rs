@@ -162,6 +162,98 @@ fn new_folder_with(
     Ok(done.then_some(made))
 }
 
+/// Copies or moves `sources` into the folder `dest` as one shell operation.
+/// A copy into the folder a source is already in gets a new name; a move
+/// there is left out. `Ok(false)`: cancelled in a shell dialog.
+pub fn transfer(
+    owner: isize,
+    sources: &[PathBuf],
+    dest: &str,
+    moving: bool,
+) -> Result<bool, String> {
+    transfer_with(
+        owner,
+        sources,
+        dest,
+        moving,
+        FOF_ALLOWUNDO | FOFX_ADDUNDORECORD,
+    )
+}
+
+fn transfer_with(
+    owner: isize,
+    sources: &[PathBuf],
+    dest: &str,
+    moving: bool,
+    flags: FILEOPERATION_FLAGS,
+) -> Result<bool, String> {
+    let folder = ordinary(dest)
+        .filter(|folder| folder.is_dir())
+        .ok_or_else(|| format!("Not a folder that can be pasted into: {dest}"))?;
+    if sources.is_empty() {
+        return Err("Nothing to paste".into());
+    }
+    // Windows names ignore capitals, and so must "the same folder".
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    let here = |source: &Path| source.parent().map(lower) == Some(lower(folder));
+    let mut taken = Vec::new();
+    let items: Vec<(PathBuf, Option<String>)> = sources
+        .iter()
+        // Moved to where it is: nothing to do.
+        .filter(|source| !(moving && here(source)))
+        .map(|source| {
+            // Copied to where it is: a name of its own, as Explorer gives.
+            let name = here(source).then(|| copy_name(folder, source, &taken));
+            taken.extend(name.clone());
+            (source.clone(), name)
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok(true);
+    }
+    run(
+        owner,
+        Operation::Transfer {
+            items,
+            dest: folder.to_path_buf(),
+            moving,
+        },
+        flags,
+    )
+}
+
+/// The first of "name - Copy.ext", "name - Copy (2).ext", … that is neither
+/// in `folder` nor in `taken`.
+fn copy_name(folder: &Path, source: &Path, taken: &[String]) -> String {
+    let stem = |path: &Path| {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    // A folder's name is taken whole: `v1.2` has no extension to keep.
+    let (stem, extension) = match source.extension() {
+        Some(extension) if !source.is_dir() => {
+            (stem(source), format!(".{}", extension.to_string_lossy()))
+        }
+        _ => (
+            source
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            String::new(),
+        ),
+    };
+    (1..)
+        .map(|n| match n {
+            1 => format!("{stem} - Copy{extension}"),
+            n => format!("{stem} - Copy ({n}){extension}"),
+        })
+        .find(|name| !taken.contains(name) && folder.join(name).symlink_metadata().is_err())
+        .expect("an endless range")
+}
+
 /// One thing to ask of the shell.
 enum Operation {
     Delete(Vec<PathBuf>),
@@ -169,6 +261,12 @@ enum Operation {
     Rename(PathBuf, String),
     /// A folder, and the name of the folder to make in it.
     NewFolder(PathBuf, String),
+    /// Entries to copy or move into `dest`, each under a new name if it has one.
+    Transfer {
+        items: Vec<(PathBuf, Option<String>)>,
+        dest: PathBuf,
+        moving: bool,
+    },
 }
 
 /// Does `operation` as one shell operation. `owner` is a window handle, or 0.
@@ -210,6 +308,24 @@ fn run(owner: isize, operation: Operation, flags: FILEOPERATION_FLAGS) -> Result
                         PCWSTR::null(),
                         None,
                     )?,
+                    Operation::Transfer {
+                        items,
+                        dest,
+                        moving,
+                    } => {
+                        let dest = item(dest)?;
+                        for (source, name) in items {
+                            let source = item(source)?;
+                            // Null: the name it has.
+                            let name = name.as_ref().map(HSTRING::from);
+                            let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+                            if *moving {
+                                shell.MoveItem(&source, &dest, name, None)?;
+                            } else {
+                                shell.CopyItem(&source, &dest, name, None)?;
+                            }
+                        }
+                    }
                 }
                 let performed = shell.PerformOperations();
                 // A cancelled dialog shows up here, sometimes as an error
@@ -469,6 +585,134 @@ mod tests {
 
         assert_eq!(recycle_quietly(&folder), Ok(true));
         assert!(!folder.exists());
+    }
+
+    /// A folder `a` holding `a.txt` and `sub\b.txt`, beside an empty folder `b`.
+    fn two_folders(test: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(test);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::create_dir_all(a.join("sub")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("a.txt"), "one").unwrap();
+        fs::write(a.join("sub").join("b.txt"), "two").unwrap();
+        (a, b)
+    }
+
+    fn transfer_quietly(sources: &[PathBuf], dest: &Path, moving: bool) -> Result<bool, String> {
+        transfer_with(0, sources, &dest.to_string_lossy(), moving, quiet())
+    }
+
+    #[test]
+    fn copied_files_exist_in_both_folders() {
+        let (a, b) = two_folders("copy");
+
+        let done = transfer_quietly(&[a.join("a.txt"), a.join("sub")], &b, false);
+
+        assert_eq!(done, Ok(true));
+        assert_eq!(names(&a), ["a.txt", "sub"]);
+        assert_eq!(names(&b), ["a.txt", "sub"]);
+        assert_eq!(fs::read_to_string(b.join("a.txt")).unwrap(), "one");
+        assert_eq!(
+            fs::read_to_string(b.join("sub").join("b.txt")).unwrap(),
+            "two"
+        );
+    }
+
+    #[test]
+    fn moved_files_exist_only_in_the_target() {
+        let (a, b) = two_folders("move");
+
+        let done = transfer_quietly(&[a.join("a.txt"), a.join("sub")], &b, true);
+
+        assert_eq!(done, Ok(true));
+        assert!(names(&a).is_empty());
+        assert_eq!(names(&b), ["a.txt", "sub"]);
+        assert_eq!(
+            fs::read_to_string(b.join("sub").join("b.txt")).unwrap(),
+            "two"
+        );
+    }
+
+    #[test]
+    fn a_copy_into_its_own_folder_gets_a_new_name() {
+        let (a, _) = two_folders("copy-here");
+
+        // Twice: the second copy must not land on the first.
+        for _ in 0..2 {
+            let done = transfer_quietly(&[a.join("a.txt"), a.join("sub")], &a, false);
+            assert_eq!(done, Ok(true));
+        }
+
+        assert_eq!(
+            names(&a),
+            [
+                "a - Copy (2).txt",
+                "a - Copy.txt",
+                "a.txt",
+                "sub",
+                "sub - Copy",
+                "sub - Copy (2)"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(a.join("a - Copy (2).txt")).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            fs::read_to_string(a.join("sub - Copy").join("b.txt")).unwrap(),
+            "two"
+        );
+    }
+
+    #[test]
+    fn a_move_into_its_own_folder_does_nothing() {
+        let (a, _) = two_folders("move-here");
+        // The folder spelled in other capitals is the same folder.
+        let shouted = a.to_string_lossy().to_uppercase();
+
+        let done = transfer_with(0, &[a.join("a.txt")], &shouted, true, quiet());
+
+        assert_eq!(done, Ok(true));
+        assert_eq!(names(&a), ["a.txt", "sub"]);
+        assert_eq!(fs::read_to_string(a.join("a.txt")).unwrap(), "one");
+    }
+
+    #[test]
+    fn refuses_a_target_that_is_not_a_folder() {
+        let (a, b) = two_folders("bad-target");
+        let source = [a.join("a.txt")];
+        let long = format!(r"\\?\{}", b.display());
+
+        for bad in [
+            b.join("missing").to_string_lossy().as_ref(),
+            a.join("a.txt").to_string_lossy().as_ref(),
+            "relative",
+            long.as_str(),
+            "",
+        ] {
+            assert!(
+                transfer_with(0, &source, bad, false, quiet()).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert!(names(&b).is_empty());
+    }
+
+    #[test]
+    fn refuses_an_empty_list_of_sources() {
+        let (_, b) = two_folders("nothing");
+        assert!(transfer_quietly(&[], &b, false).is_err());
+        assert!(names(&b).is_empty());
+    }
+
+    #[test]
+    fn a_folder_copied_into_itself_is_refused() {
+        let (a, _) = two_folders("into-itself");
+
+        let done = transfer_quietly(&[a.clone()], &a.join("sub"), false);
+
+        assert_ne!(done, Ok(true));
+        assert_eq!(names(&a.join("sub")), ["b.txt"]);
     }
 
     #[test]

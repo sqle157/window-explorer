@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod fileops;
 pub mod indexer;
 pub mod listing;
@@ -107,6 +108,37 @@ async fn new_folder(
         .map(|made| made.map(|path| path.to_string_lossy().into_owned()))
 }
 
+/// Puts files and folders on the Windows clipboard, to be copied by a paste,
+/// or moved if `cut`.
+#[tauri::command]
+async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Result<(), String> {
+    let targets = fileops::targets(&paths)?;
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || clipboard::put(owner, &targets, cut))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Copies or moves the files on the Windows clipboard into the folder `dest`.
+/// What is pasted is never named by the caller. `false`: the clipboard holds
+/// no files, or the user cancelled, possibly partway.
+#[tauri::command]
+async fn paste(window: tauri::WebviewWindow, dest: String) -> Result<bool, String> {
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(held) = clipboard::take(owner)? else {
+            return Ok(false);
+        };
+        let done = fileops::transfer(owner, &held.paths, &dest, held.moving)?;
+        if done && held.moving {
+            clipboard::clear(owner, &held);
+        }
+        Ok(done)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -118,7 +150,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            delete, list_dir, new_folder, open_path, rename, search
+            copy, delete, list_dir, new_folder, open_path, paste, rename, search
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
