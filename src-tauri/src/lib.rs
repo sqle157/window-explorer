@@ -113,7 +113,7 @@ async fn new_folder(
 #[tauri::command]
 async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Result<(), String> {
     let targets = fileops::targets(&paths)
-        .map_err(|_| "Not files or folders that can be copied".to_string())?;
+        .map_err(|refused| refused.replace("deleted", "copied").replace("delete", "copy"))?;
     let owner = owner(&window)?;
     tauri::async_runtime::spawn_blocking(move || clipboard::put(owner, &targets, cut))
         .await
@@ -122,7 +122,8 @@ async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Re
 
 /// Copies or moves the files on the Windows clipboard into the folder `dest`.
 /// What is pasted is never named by the caller. `false`: the clipboard holds
-/// no files, or the user cancelled, possibly partway.
+/// no files, a cut was pasted where it already is, or the user cancelled,
+/// possibly partway.
 #[tauri::command]
 async fn paste(window: tauri::WebviewWindow, dest: String) -> Result<bool, String> {
     let owner = owner(&window)?;
