@@ -227,6 +227,8 @@ function App() {
       if (!late) {
         shownReading.current = reading;
         setListing(next);
+        // At once, as in `go`: another reading may arrive before the next draw.
+        view.current = { ...now, listing: next };
       }
       // Results keep their rows; the folder under them is only kept current.
       if (showing.current) return true;
@@ -235,6 +237,7 @@ function App() {
       const wanted = path === undefined ? undefined : at.get(path);
       if (wanted !== undefined) {
         setSelected(wanted);
+        view.current = { ...view.current, selected: wanted, picked: null };
         table.current?.scrollIntoView({ index: wanted });
         return true;
       }
@@ -245,14 +248,15 @@ function App() {
       const cursor = rowOf(now.selected);
       const kept = cursor >= 0 ? cursor : Math.max(0, Math.min(now.selected, entries.length - 1));
       setCursor(kept);
+      let chosen = now.picked;
       if (now.picked) {
         const rows = new Set([...now.picked.rows].map(rowOf).filter((row) => row >= 0));
         const anchor = rowOf(now.picked.anchor);
         // All of them gone: back to the keyboard's row alone.
-        setPicked(
-          rows.size === 0 && now.picked.rows.size > 0 ? null : { anchor: anchor >= 0 ? anchor : kept, rows },
-        );
+        chosen = rows.size === 0 && now.picked.rows.size > 0 ? null : { anchor: anchor >= 0 ? anchor : kept, rows };
+        setPicked(chosen);
       }
+      view.current = { listing: next, selected: kept, picked: chosen };
       return true;
     } catch (e) {
       if (before !== latest.current) return false;

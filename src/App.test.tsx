@@ -1345,3 +1345,25 @@ test("a change reported while another folder is opening does not bring the old r
   expect(screen.queryByText("notes.txt")).toBeNull();
   expect(screen.getByText("This folder is empty")).toBeTruthy();
 });
+
+test("a rename's listing arriving right behind a newer one selects the renamed entry, not its old row", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  let older = () => {};
+  slow[HOME] = new Promise((resolve) => (older = resolve));
+  await user.keyboard("z{Enter}");
+  await waitFor(() => expect(listings()).toBe(2));
+  let newer = () => {};
+  slow[HOME] = new Promise((resolve) => (newer = resolve));
+  outside.push(`${HOME}\\arrived.txt`);
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(listings()).toBe(3));
+
+  // Both answers before anything is drawn again.
+  newer();
+  older();
+
+  await screen.findByText("arrived.txt");
+  await waitFor(() => expect(picked()).toEqual(["z.txt"]));
+});
