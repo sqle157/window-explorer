@@ -49,6 +49,13 @@ let renamed: Record<string, string>;
 let renameFails: string | null;
 // Folders `new_folder` made; `list_dir` shows them first in their parent.
 let made: string[];
+// What `paste` answers: done (a file `pasted.txt` appears in the folder),
+// cancelled or nothing to paste (false), or a failure to throw.
+let pasting: boolean | { fails: string };
+// Folders a `paste` put `pasted.txt` into.
+let pastedInto: string[];
+// Set to make `copy` fail with this text.
+let copyFails: string | null;
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -62,7 +69,24 @@ beforeEach(() => {
   renamed = {};
   renameFails = null;
   made = [];
+  pasting = true;
+  pastedInto = [];
+  copyFails = null;
   mockIPC(async (cmd, args) => {
+    if (cmd === "copy") {
+      const { paths, cut } = args as { paths: string[]; cut: boolean };
+      calls.push([cmd, [paths, cut]]);
+      if (copyFails) throw copyFails;
+      return;
+    }
+    if (cmd === "paste") {
+      const dest = (args as { dest: string }).dest;
+      calls.push([cmd, dest]);
+      await slow.paste;
+      if (typeof pasting === "object") throw pasting.fails;
+      if (pasting) pastedInto.push(dest);
+      return pasting;
+    }
     if (cmd === "rename") {
       const { path, name } = args as { path: string; name: string };
       calls.push([cmd, [path, name]]);
@@ -103,7 +127,9 @@ beforeEach(() => {
       .filter((e) => !gone.includes(e.path))
       .map((e) => (renamed[e.path] ? { ...e, path: renamed[e.path], name: baseName(renamed[e.path]) } : e));
     const fresh = made.filter((m) => parentOf(m) === (path ?? HOME)).map((m) => dir(baseName(m), m));
-    return { ...listing, entries: [...fresh, ...shown] };
+    const here = path ?? HOME;
+    const arrived = pastedInto.includes(here) ? [file("pasted.txt", `${here}\\pasted.txt`)] : [];
+    return { ...listing, entries: [...fresh, ...shown, ...arrived] };
   });
 });
 
@@ -977,4 +1003,130 @@ test("with nothing selected, Delete, Enter and F2 do nothing", async () => {
 
   expect(calls).toEqual([["list_dir", null]]);
   expect(screen.queryByLabelText("New name")).toBeNull();
+});
+
+test("Ctrl+C sends the selected paths to the clipboard as a copy", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "notes.txt");
+
+  await user.keyboard("{Control>}c{/Control}");
+
+  await waitFor(() =>
+    expect(calls.filter(([cmd]) => cmd === "copy")).toEqual([
+      ["copy", [[`${HOME}\\Docs`, `${HOME}\\notes.txt`], false]],
+    ]),
+  );
+  // Copying changes nothing on screen.
+  expect(picked()).toEqual(["Docs", "notes.txt"]);
+});
+
+test("Ctrl+X sends them as a cut", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Control>}x{/Control}");
+
+  await waitFor(() => expect(calls).toContainEqual(["copy", [[`${HOME}\\notes.txt`], true]]));
+});
+
+test("Ctrl+V pastes into the open folder and lists it again", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Control>}v{/Control}");
+
+  expect(await screen.findByText("pasted.txt")).toBeTruthy();
+  expect(calls.filter(([cmd]) => cmd === "paste")).toEqual([["paste", HOME]]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Ctrl+V does nothing while search results are showing", async () => {
+  const user = await three();
+
+  await user.keyboard("{Control>}v{/Control}");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(calls.some(([cmd]) => cmd === "paste")).toBe(false);
+});
+
+test("Ctrl+C on search results copies those hits", async () => {
+  const user = await three();
+  await clickWith(user, "Shift", "tri-b.txt");
+
+  await user.keyboard("{Control>}c{/Control}");
+
+  await waitFor(() =>
+    expect(calls).toContainEqual(["copy", [[`${HOME}\\tri-a.txt`, `${HOME}\\tri-b.txt`], false]]),
+  );
+});
+
+test("a paste that fails shows why", async () => {
+  pasting = { fails: "Not a folder that can be pasted into" };
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Control>}v{/Control}");
+
+  expect((await screen.findByRole("alert")).textContent).toContain("pasted into");
+  // The list still answers.
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\notes.txt`]));
+});
+
+test("a copy that fails shows why", async () => {
+  copyFails = "The clipboard is in use by another program";
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Control>}c{/Control}");
+
+  expect((await screen.findByRole("alert")).textContent).toContain("in use");
+});
+
+test("a cancelled paste still lists the folder again", async () => {
+  pasting = false;
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await user.keyboard("{Control>}v{/Control}");
+
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === "list_dir").length).toBe(2));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Ctrl+V while another operation is running does nothing", async () => {
+  let finish = () => {};
+  slow.delete = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{Delete}");
+
+  await user.keyboard("{Control>}v{/Control}");
+  finish();
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+
+  expect(calls.some(([cmd]) => cmd === "paste")).toBe(false);
+});
+
+test("Ctrl+C with nothing selected sends nothing", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "Docs");
+
+  await user.keyboard("{Control>}c{/Control}{Control>}x{/Control}");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(calls.some(([cmd]) => cmd === "copy")).toBe(false);
+});
+
+test("Ctrl+C, Ctrl+X and Ctrl+V in the search box are left to the text field", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.click(screen.getByLabelText("Search"));
+
+  await user.keyboard("{Control>}c{/Control}{Control>}x{/Control}{Control>}v{/Control}");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(calls).toEqual([["list_dir", null]]);
 });

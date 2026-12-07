@@ -280,6 +280,35 @@ function App() {
     working.current = false;
   }
 
+  /// Puts the selected entries on the Windows clipboard: copied, or cut.
+  function copy(cut: boolean) {
+    const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+    if (paths.length === 0) return;
+    invoke("copy", { paths, cut }).then(
+      () => setError(null),
+      (e) => setError(String(e)),
+    );
+  }
+
+  /// Pastes the files on the Windows clipboard into the open folder; the
+  /// shell shows progress and asks about names that are taken.
+  async function paste() {
+    // In results there is no one folder on screen to paste into.
+    if (results || !listing || working.current) return;
+    working.current = true;
+    const before = latest.current;
+    try {
+      // False: nothing to paste, or cancelled in a shell dialog, though part
+      // may already be there.
+      await invoke<boolean>("paste", { dest: listing.path });
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+    await refresh(before);
+    working.current = false;
+  }
+
   function up() {
     if (listing?.parent) go(listing.parent);
   }
@@ -319,6 +348,9 @@ function App() {
     else if (e.key === "ArrowUp") select(selected - 1, { shift: e.shiftKey });
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a")
       setPicked({ anchor: picked?.anchor ?? selected, rows: new Set(entries.keys()) });
+    else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") copy(false);
+    else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "x") copy(true);
+    else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "v") paste();
     else if (e.key === "Enter" && entry) open(entry);
     else if (e.key === "Delete") remove();
     else if (e.key === "F2" && entry) {
