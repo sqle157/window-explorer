@@ -45,7 +45,22 @@ const components: TableComponents<Entry, RowContext> = {
   ),
 };
 
-function App() {
+/// One tab: a folder with its own history, selection and search. All tabs stay
+/// in the page; only the active one is shown, watched by the core, and told
+/// of changes.
+function Tab({
+  id,
+  start,
+  active,
+  onPath,
+}: {
+  id: number;
+  start: string | null;
+  active: boolean;
+  onPath: (path: string) => void;
+}) {
+  const live = useRef(active);
+  live.current = active;
   const [listing, setListing] = useState<Listing | null>(null);
   const [address, setAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -82,12 +97,13 @@ function App() {
   const table = useRef<TableVirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
 
-  async function go(path: string | null, remember = true) {
+  /// Opens a folder. True once it is the one shown.
+  async function go(path: string | null, remember = true): Promise<boolean> {
     const request = ++latest.current;
     try {
       const next = await invoke<Listing>("list_dir", { path });
       // A slower, older request must not overwrite a newer folder.
-      if (request !== latest.current) return;
+      if (request !== latest.current) return false;
       if (remember && listing) setBack((b) => [...b, listing.path]);
       setListing(next);
       // At once, not at the next draw: a fresh listing of the folder being
@@ -99,8 +115,10 @@ function App() {
       setQuery("");
       setResults(null);
       setRenaming(null);
+      return true;
     } catch (e) {
       if (request === latest.current) setError(String(e));
+      return false;
     }
   }
 
@@ -110,7 +128,7 @@ function App() {
   }
 
   useEffect(() => {
-    go(null); // once, on start
+    go(start); // once, on start
   }, []);
 
   const folder = listing?.path;
@@ -124,7 +142,7 @@ function App() {
       setError(null);
       // An empty search answers at once and makes the core drop the walk
       // still running for the one before it.
-      if (walking.current) invoke("search", { path: folder, query: "" }).catch(() => {});
+      if (walking.current) invoke("search", { tab: id, path: folder, query: "" }).catch(() => {});
       walking.current = false;
       return;
     }
@@ -133,7 +151,7 @@ function App() {
     const timer = setTimeout(async () => {
       walking.current = true;
       try {
-        const found = await invoke<Found>("search", { path: folder, query });
+        const found = await invoke<Found>("search", { tab: id, path: folder, query });
         if (request !== latestSearch.current) return;
         setResults(found);
         // The rows are replaced: a name being edited in one of them is dropped.
@@ -268,36 +286,45 @@ function App() {
     }
   }
 
-  // The core watches the folder on screen. One it cannot watch (some network
-  // shares) is still listed again by F5.
+  // The core watches the folder on screen: this one, if this tab is in front.
+  // One it cannot watch (some network shares) is still listed again by F5.
   useEffect(() => {
-    if (folder) invoke("watch", { path: folder }).catch(() => {});
+    if (!folder) return;
+    if (live.current) invoke("watch", { path: folder }).catch(() => {});
+    onPath(folder);
   }, [folder]);
 
-  /// Lists the open folder again. `ended`: the core's watch ended because the
-  /// folder went away.
-  const reload = useRef((_ended?: boolean) => {});
-  reload.current = (ended = false) => {
+  /// Lists the open folder again. `watch`: the core is not watching it, because
+  /// its watch ended when the folder went away, or was on another tab's folder.
+  const reload = useRef((_watch?: boolean) => {});
+  reload.current = (watch = false) => {
     const open = view.current.listing;
     // Nothing listed yet: the first folder failed, and is tried again.
-    if (!open) return void go(null);
+    if (!open) return void go(start);
     refresh(latest.current).then((listed) => {
-      // Still there after all (removed and made again, as a build does to its
-      // output folder): it is watched again.
-      if (ended && listed && view.current.listing?.path === open.path)
+      // Still there (after going away: removed and made again, as a build
+      // does to its output folder), and still the tab in front.
+      if (watch && listed && live.current && view.current.listing?.path === open.path)
         invoke("watch", { path: open.path }).catch(() => {});
     });
   };
+  // Coming to the front: what changed meanwhile is listed, and the core's one
+  // watch moves here.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) reload.current(true);
+    wasActive.current = active;
+  }, [active]);
   useEffect(() => {
     const listening = (["folder-changed", "folder-gone"] as const).map((name) =>
       listen<string>(name, (event) => {
-        if (event.payload === view.current.listing?.path) reload.current(name === "folder-gone");
+        if (live.current && event.payload === view.current.listing?.path) reload.current(name === "folder-gone");
       }),
     );
     // On the window: wherever the keyboard is, and so that the webview does
     // not load the whole page again.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "F5") return;
+      if (e.key !== "F5" || !live.current) return;
       e.preventDefault();
       reload.current();
     };
@@ -401,11 +428,11 @@ function App() {
     if (listing?.parent) go(listing.parent);
   }
 
-  function goBack() {
+  async function goBack() {
     const previous = back[back.length - 1];
     if (previous === undefined) return;
-    setBack(back.slice(0, -1));
-    go(previous, false);
+    // Dropped only once it has opened: one that fails can be tried again.
+    if (await go(previous, false)) setBack((b) => b.slice(0, -1));
   }
 
   /// Moves the keyboard to row `index`: alone, or with Shift everything from
@@ -451,7 +478,7 @@ function App() {
   }
 
   return (
-    <main onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
+    <section role="tabpanel" hidden={!active} onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
       <div className="bar">
         <form
           onSubmit={(e) => {
@@ -545,6 +572,108 @@ function App() {
           </>
         )}
       />
+    </section>
+  );
+}
+
+type Open = { id: number; start: string | null; path: string | null };
+
+/// What a tab is called: its folder's name, or the whole path for a drive.
+function title(path: string | null) {
+  if (!path) return "New tab";
+  const name = path.replace(/\\+$/, "").split("\\").pop() ?? "";
+  return name && !name.endsWith(":") ? name : path;
+}
+
+function App() {
+  const [tabs, setTabs] = useState<Open[]>([{ id: 0, start: null, path: null }]);
+  const [front, setFront] = useState(0);
+  const ids = useRef(1);
+  const panels = useRef<HTMLDivElement>(null);
+
+  /// A new tab at the end, on the folder the tab in front is in.
+  function add() {
+    const id = ids.current++;
+    setTabs([...tabs, { id, start: tabs.find((tab) => tab.id === front)?.path ?? null, path: null }]);
+    setFront(id);
+  }
+
+  /// Closes a tab. The tab after the one in front takes its place, or the one
+  /// before; the last tab closed leaves a fresh one on the home folder.
+  function close(id: number) {
+    const at = tabs.findIndex((tab) => tab.id === id);
+    const rest = tabs.filter((tab) => tab.id !== id);
+    if (rest.length === 0) {
+      const fresh = ids.current++;
+      setTabs([{ id: fresh, start: null, path: null }]);
+      setFront(fresh);
+      return;
+    }
+    setTabs(rest);
+    if (id === front) setFront((rest[at] ?? rest[at - 1]).id);
+  }
+
+  /// The next tab, or the one before, going round at the ends.
+  function step(by: number) {
+    const at = tabs.findIndex((tab) => tab.id === front);
+    setFront(tabs[(at + by + tabs.length) % tabs.length].id);
+  }
+
+  const keys = useRef({ add, close, step, front });
+  keys.current = { add, close, step, front };
+  useEffect(() => {
+    // On the window, before anything else sees the key: they work from the
+    // text fields too.
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === "t" && !e.shiftKey) keys.current.add();
+      else if (key === "w" && !e.shiftKey) keys.current.close(keys.current.front);
+      else if (key === "tab") keys.current.step(e.shiftKey ? -1 : 1);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  // The list of the tab in front takes the keyboard whenever that tab changes:
+  // the click or key that changed it left the keyboard on a tab's button, on a
+  // tab now hidden, or nowhere.
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) panels.current?.querySelector<HTMLElement>("section:not([hidden]) .files")?.focus();
+    started.current = true;
+  }, [front, tabs.length]);
+
+  return (
+    <main>
+      <div className="tabs" role="tablist">
+        {tabs.map((tab) => (
+          <span key={tab.id} className={tab.id === front ? "tab front" : "tab"}>
+            <button role="tab" aria-selected={tab.id === front} onClick={() => setFront(tab.id)}>
+              {title(tab.path)}
+            </button>
+            <button aria-label={`Close ${title(tab.path)}`} onClick={() => close(tab.id)}>
+              ×
+            </button>
+          </span>
+        ))}
+        <button aria-label="New tab" onClick={add}>
+          +
+        </button>
+      </div>
+      <div className="panels" ref={panels}>
+        {tabs.map((tab) => (
+          <Tab
+            key={tab.id}
+            id={tab.id}
+            start={tab.start}
+            active={tab.id === front}
+            onPath={(path) => setTabs((all) => all.map((one) => (one.id === tab.id ? { ...one, path } : one)))}
+          />
+        ))}
+      </div>
     </main>
   );
 }

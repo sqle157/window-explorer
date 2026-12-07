@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
@@ -61,6 +61,8 @@ let copyFails: string | null;
 let watched: string[];
 // Files another program made; `list_dir` shows them first in their folder.
 let outside: string[];
+// The tab number each `search` was sent for.
+let searchTabs: number[];
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -79,6 +81,7 @@ beforeEach(() => {
   copyFails = null;
   watched = [];
   outside = [];
+  searchTabs = [];
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
@@ -127,6 +130,7 @@ beforeEach(() => {
     if (cmd === "search") {
       const query = (args as { query: string }).query;
       queries.push(query);
+      searchTabs.push((args as { tab: number }).tab);
       await slow[query];
       if (!finds[query]) throw "search failed";
       return finds[query];
@@ -1366,4 +1370,261 @@ test("a rename's listing arriving right behind a newer one selects the renamed e
 
   await screen.findByText("arrived.txt");
   await waitFor(() => expect(picked()).toEqual(["z.txt"]));
+});
+
+// Tabs. Every tab stays in the page, hidden; these look only at the one in front.
+const tabNames = () => screen.getAllByRole("tab").map((tab) => tab.textContent);
+const frontTab = () => screen.getAllByRole("tab").findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+const front = () => within(screen.getByRole("tabpanel"));
+const frontAddress = () => (front().getByLabelText("Address") as HTMLInputElement).value;
+const frontPicked = () =>
+  [...screen.getByRole("tabpanel").querySelectorAll("tr.selected td.name")].map((td) => td.firstChild?.textContent);
+const newTab = (user: ReturnType<typeof start>) => user.keyboard("{Control>}t{/Control}");
+
+// Three tabs: the home folder, Docs, and C:\ in front.
+async function threeTabs() {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await user.dblClick(await front().findByText("Docs"));
+  await waitFor(() => expect(frontAddress()).toBe(`${HOME}\\Docs`));
+  await newTab(user);
+  await waitFor(() => expect(frontAddress()).toBe(`${HOME}\\Docs`));
+  await user.clear(front().getByLabelText("Address"));
+  await user.type(front().getByLabelText("Address"), "C:\\{Enter}");
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs", "C:\\"]));
+  return user;
+}
+
+test("starts with one tab named for its folder", async () => {
+  start();
+  await screen.findByText("Docs");
+
+  expect(tabNames()).toEqual(["me"]);
+  expect(frontTab()).toBe(0);
+});
+
+test("Ctrl+T opens a tab on the same folder and moves to it", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+
+  await newTab(user);
+
+  await waitFor(() => expect(tabNames()).toEqual(["Docs", "Docs"]));
+  expect(frontTab()).toBe(1);
+  expect(frontAddress()).toBe(`${HOME}\\Docs`);
+  expect(document.activeElement).toBe(front().getByLabelText("Files"));
+});
+
+test("the + button opens a tab", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.click(screen.getByRole("button", { name: "New tab" }));
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "me"]));
+  expect(frontTab()).toBe(1);
+});
+
+test("each tab keeps its own folder", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await user.dblClick(await front().findByText("Docs"));
+  await waitFor(() => expect(frontAddress()).toBe(`${HOME}\\Docs`));
+
+  await user.click(screen.getAllByRole("tab")[0]);
+  expect(frontAddress()).toBe(HOME);
+  expect(front().getByText("notes.txt")).toBeTruthy();
+
+  await user.click(screen.getAllByRole("tab")[1]);
+  expect(frontAddress()).toBe(`${HOME}\\Docs`);
+  expect(front().getByText("This folder is empty")).toBeTruthy();
+});
+
+test("a tab's name follows its folder", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(tabNames()).toEqual(["Docs"]));
+
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), "C:\\{Enter}");
+
+  await waitFor(() => expect(tabNames()).toEqual(["C:\\"]));
+});
+
+test("a tab keeps its selection, search and Back through a switch", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.click(screen.getByRole("button", { name: "Up" }));
+  await screen.findByText("me", { selector: "td" });
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-b.txt"));
+  await clickWith(user, "Control", "tri-c.txt");
+
+  await newTab(user);
+  await waitFor(() => expect(frontTab()).toBe(1));
+  await user.click(screen.getAllByRole("tab")[0]);
+
+  expect((front().getByLabelText("Search") as HTMLInputElement).value).toBe("tri");
+  expect(front().getByText("tri-a.txt")).toBeTruthy();
+  expect(frontPicked()).toEqual(["tri-b.txt", "tri-c.txt"]);
+  expect((front().getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("Ctrl+Tab goes to the next tab and wraps; Ctrl+Shift+Tab goes back", async () => {
+  const user = await threeTabs();
+  expect(frontTab()).toBe(2);
+
+  await user.keyboard("{Control>}{Tab}{/Control}");
+  expect(frontTab()).toBe(0);
+  expect(frontAddress()).toBe(HOME);
+  await user.keyboard("{Control>}{Tab}{/Control}");
+  expect(frontTab()).toBe(1);
+
+  await user.keyboard("{Control>}{Shift>}{Tab}{/Shift}{/Control}");
+  expect(frontTab()).toBe(0);
+  await user.keyboard("{Control>}{Shift>}{Tab}{/Shift}{/Control}");
+  expect(frontTab()).toBe(2);
+  expect(frontAddress()).toBe("C:\\");
+});
+
+test("Ctrl+W closes the tab and moves to its neighbour", async () => {
+  const user = await threeTabs();
+
+  // The last one: the tab before it comes to the front.
+  await user.keyboard("{Control>}w{/Control}");
+  expect(tabNames()).toEqual(["me", "Docs"]);
+  expect(frontTab()).toBe(1);
+  expect(frontAddress()).toBe(`${HOME}\\Docs`);
+
+  // Not the last one: the tab after it does.
+  await user.click(screen.getAllByRole("tab")[0]);
+  await user.keyboard("{Control>}w{/Control}");
+  expect(tabNames()).toEqual(["Docs"]);
+  expect(frontAddress()).toBe(`${HOME}\\Docs`);
+});
+
+test("closing the last tab leaves a fresh one on the home folder", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(tabNames()).toEqual(["Docs"]));
+
+  await user.keyboard("{Control>}w{/Control}");
+
+  await waitFor(() => expect(tabNames()).toEqual(["me"]));
+  expect(frontAddress()).toBe(HOME);
+  expect((front().getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("a tab's close button closes that tab without leaving the current one", async () => {
+  const user = await threeTabs();
+
+  await user.click(screen.getByRole("button", { name: "Close me" }));
+
+  expect(tabNames()).toEqual(["Docs", "C:\\"]);
+  expect(frontTab()).toBe(1);
+  expect(frontAddress()).toBe("C:\\");
+});
+
+test("tab keys work from the address field", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.click(screen.getByLabelText("Address"));
+
+  await newTab(user);
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "me"]));
+});
+
+test("coming back to a tab lists its folder again and watches it", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await user.dblClick(await front().findByText("Docs"));
+  await waitFor(() => expect(watched[watched.length - 1]).toBe(`${HOME}\\Docs`));
+  outside.push(`${HOME}\\arrived.txt`);
+
+  await user.click(screen.getAllByRole("tab")[0]);
+
+  expect(await front().findByText("arrived.txt")).toBeTruthy();
+  await waitFor(() => expect(watched[watched.length - 1]).toBe(HOME));
+});
+
+test("a change reported for a folder shown only in a hidden tab lists nothing", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await user.dblClick(await front().findByText("Docs"));
+  await waitFor(() => expect(frontAddress()).toBe(`${HOME}\\Docs`));
+  const before = listings();
+
+  await emit("folder-changed", HOME);
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(listings()).toBe(before);
+});
+
+test("F5 lists only the tab in front", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await front().findByText("Docs");
+  const before = listings();
+
+  fireEvent.keyDown(window, { key: "F5" });
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(listings()).toBe(before + 1);
+});
+
+test("a search says which tab it is for", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await screen.findByText("report.txt");
+  await newTab(user);
+  await front().findByText("Docs");
+
+  await user.type(front().getByLabelText("Search"), "re");
+  await front().findByText("readme.md");
+
+  expect(new Set(searchTabs).size).toBe(2);
+  expect(searchTabs.every((tab) => Number.isInteger(tab))).toBe(true);
+});
+
+test("Back to a folder that no longer opens keeps its entry", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  gone.push(HOME);
+
+  await user.click(screen.getByRole("button", { name: "Back" }));
+
+  await screen.findByRole("alert");
+  expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.getByText("This folder is empty")).toBeTruthy();
+
+  gone.length = 0;
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("closing a tab while its folder is still loading leaves the others alone", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  let arrive = () => {};
+  slow[`${HOME}\\Docs`] = new Promise((resolve) => (arrive = resolve));
+  await user.dblClick(await front().findByText("Docs"));
+
+  await user.keyboard("{Control>}w{/Control}");
+  arrive();
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(tabNames()).toEqual(["me"]);
+  expect(frontAddress()).toBe(HOME);
+  expect(screen.queryByRole("alert")).toBeNull();
 });

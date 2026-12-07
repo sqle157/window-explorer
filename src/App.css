@@ -23,6 +23,69 @@ main {
   height: 100%;
 }
 
+.tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+
+.tabs button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.tabs .tab {
+  display: flex;
+  border-radius: 6px 6px 0 0;
+  color: GrayText;
+}
+
+.tabs .tab:hover {
+  background: var(--hover);
+}
+
+.tabs .tab.front {
+  background: var(--selected);
+  color: CanvasText;
+}
+
+.tabs .tab [role="tab"] {
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 2px;
+}
+
+.tabs button:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: -2px;
+}
+
+/* Every tab is laid out, one over the other, so that a hidden one keeps its
+   scroll position; only the one in front is seen or reachable. */
+.panels {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.panels > section {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.panels > section[hidden] {
+  visibility: hidden;
+}
+
 .bar {
   display: flex;
   gap: 4px;
