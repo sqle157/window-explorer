@@ -373,7 +373,7 @@ Known limits:
 
 F2 turns the selected name into a text field, the name without its extension selected; Enter renames, Escape or clicking away leaves it (Explorer applies on clicking away; cancelling is the safer of the two). Ctrl+Shift+N makes "New folder" (or "New folder (2)", …) in the open folder, selects it and starts renaming it; it does nothing while search results are showing. Both go through `IFileOperation` like delete, with the undo record set.
 
-The core checks the name before the shell is asked, so the reason shows in the app and the field stays open: empty, `\ / : * ? " < > |` or a control character, `.` and `..`, a trailing dot or space, and a name already taken in that folder (a change of capitals only is allowed). `rename` takes a path under the same rule as delete and a single name, never a path; `new_folder` takes an existing folder given as `C:\…` or `\\server\share\…`. While a name is being typed, keys go to the field only. One file operation runs at a time.
+The core checks the name before the shell is asked, so the reason shows in the app and the field stays open: empty, `\ / : * ? " < > |` or a control character, `.` and `..`, a trailing dot or space, a device name (`NUL`, `COM1`, `con.txt`), and a name already taken in that folder (a change of capitals only is allowed). `rename` takes a path under the same rule as delete and a single name, never a path; `new_folder` takes an existing folder given as `C:\…` or `\\server\share\…`. While a name is being typed, keys go to the field only. One file operation runs at a time. An operation that finishes after the user has moved on (to the search box, the address, another rename) leaves the keyboard where it is; search results arriving end a rename in progress.
 
 Seen running (debug app, files made for the purpose in a scratch folder):
 
@@ -389,6 +389,8 @@ Seen running (debug app, files made for the purpose in a scratch folder):
 | Not seen | Why |
 |---|---|
 | Ctrl+Z in Explorer undoing a rename done here | Not tried; the undo flags are set. |
+| A rename with Explorer's "hide extensions for known file types" on | Not tried with the setting known; if the shell kept the old extension, the path the core returns would not match the disk. |
+| Enter on a rename while another operation is still running | Does nothing and says nothing; the field stays open. |
 
 Known limits:
 - A renamed search hit is patched in the list, not searched again: what is inside a renamed folder keeps its old path until the next search.
