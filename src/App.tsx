@@ -6,9 +6,10 @@ import "./App.css";
 type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number };
 type Listing = { path: string; parent: string | null; entries: Entry[] };
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
+type How = { ctrl?: boolean; shift?: boolean };
 type RowContext = {
-  selected: number;
-  select: (index: number) => void;
+  rows: ReadonlySet<number>;
+  select: (index: number, how?: How) => void;
   open: (entry: Entry) => void;
   searching: boolean;
 };
@@ -27,8 +28,8 @@ const components: TableComponents<Entry, RowContext> = {
   TableRow: ({ item, context, ...props }) => (
     <tr
       {...props}
-      className={props["data-index"] === context.selected ? "selected" : undefined}
-      onClick={() => context.select(props["data-index"])}
+      className={context.rows.has(props["data-index"]) ? "selected" : undefined}
+      onClick={(e) => context.select(props["data-index"], { ctrl: e.ctrlKey, shift: e.shiftKey })}
       onDoubleClick={() => context.open(item)}
     />
   ),
@@ -47,7 +48,18 @@ function App() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [address, setAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(0);
+  // The row the keyboard is on.
+  const [selected, setCursor] = useState(0);
+  // Set once more than that one row is selected (Ctrl, Shift): the selected
+  // rows, and the row a Shift selection starts from.
+  const [picked, setPicked] = useState<{ anchor: number; rows: ReadonlySet<number> } | null>(null);
+  const rows = picked?.rows ?? new Set([selected]);
+  /// Selects one row alone. Used wherever the rows themselves change, too:
+  /// row numbers from before would name other entries.
+  function setSelected(row: number | ((row: number) => number)) {
+    setCursor(row);
+    setPicked(null);
+  }
   const [back, setBack] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Found | null>(null);
@@ -151,8 +163,12 @@ function App() {
     else invoke("open_path", { path: entry.path }).catch((e) => setError(String(e)));
   }
 
-  /// Sends `entry` to the Recycle Bin; the shell asks and reports as it would in Explorer.
-  async function remove(entry: Entry) {
+  /// Sends the selected entries to the Recycle Bin in one shell operation; the
+  /// shell asks and reports as it would in Explorer.
+  async function remove() {
+    const first = Math.min(...rows);
+    const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+    if (paths.length === 0) return;
     // One at a time: a second Delete would ask for a file already on its way out.
     if (working.current) return;
     working.current = true;
@@ -161,11 +177,14 @@ function App() {
     const before = latest.current;
     try {
       // False: cancelled in a shell dialog, though part may already be gone.
-      const done = await invoke<boolean>("delete", { paths: [entry.path] });
-      // ponytail: results are trimmed rather than searched again, so what was
-      // inside a deleted folder stays listed until the next search.
-      if (done)
-        setResults((r) => r && { ...r, hits: r.hits.filter((hit) => hit.path !== entry.path) });
+      const done = await invoke<boolean>("delete", { paths });
+      if (done) {
+        // ponytail: results are trimmed rather than searched again, so what was
+        // inside a deleted folder stays listed until the next search.
+        setResults((r) => r && { ...r, hits: r.hits.filter((hit) => !paths.includes(hit.path)) });
+        // The keyboard lands where the first of them was, if the same list is up.
+        if (before === latest.current) setSelected(first);
+      }
       setError(null);
     } catch (e) {
       setError(String(e));
@@ -268,20 +287,38 @@ function App() {
     go(previous, false);
   }
 
-  function select(index: number) {
-    const clamped = Math.max(0, Math.min(entries.length - 1, index));
-    setSelected(clamped);
-    table.current?.scrollIntoView({ index: clamped });
+  /// Moves the keyboard to row `index`: alone, or with Shift everything from
+  /// the anchor to it, or with Ctrl in or out of the selection.
+  function select(index: number, how: How = {}) {
+    const row = Math.max(0, Math.min(entries.length - 1, index));
+    const anchor = picked?.anchor ?? selected;
+    if (how.shift) {
+      const [from, to] = [Math.min(anchor, row), Math.max(anchor, row)];
+      setCursor(row);
+      setPicked({ anchor, rows: new Set(Array.from({ length: to - from + 1 }, (_, i) => from + i)) });
+    } else if (how.ctrl) {
+      const next = new Set(rows);
+      if (!next.delete(row)) next.add(row);
+      // The keyboard stays on a selected row while there is one.
+      setCursor(next.has(row) || next.size === 0 ? row : Math.min(...next));
+      setPicked({ anchor: row, rows: next });
+    } else setSelected(row);
+    table.current?.scrollIntoView({ index: row });
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
-    if (e.key === "ArrowDown") select(selected + 1);
-    else if (e.key === "ArrowUp") select(selected - 1);
-    else if (e.key === "Enter" && entries[selected]) open(entries[selected]);
-    else if (e.key === "Delete" && entries[selected]) remove(entries[selected]);
-    else if (e.key === "F2" && entries[selected])
-      setRenaming({ path: entries[selected].path, text: entries[selected].name });
-    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") newFolder();
+    // Enter and F2 act on one entry, whatever else is selected with it.
+    const entry = rows.has(selected) ? entries[selected] : undefined;
+    if (e.key === "ArrowDown") select(selected + 1, { shift: e.shiftKey });
+    else if (e.key === "ArrowUp") select(selected - 1, { shift: e.shiftKey });
+    else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a")
+      setPicked({ anchor: picked?.anchor ?? selected, rows: new Set(entries.keys()) });
+    else if (e.key === "Enter" && entry) open(entry);
+    else if (e.key === "Delete") remove();
+    else if (e.key === "F2" && entry) {
+      setSelected(selected);
+      setRenaming({ path: entry.path, text: entry.name });
+    } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") newFolder();
     else if (e.key === "Backspace") up();
     else return;
     e.preventDefault();
@@ -337,7 +374,7 @@ function App() {
         tabIndex={0}
         onKeyDown={onKeyDown}
         data={entries}
-        context={{ selected, select, open, searching: results !== null }}
+        context={{ rows, select, open, searching: results !== null }}
         components={components}
         fixedHeaderContent={() => (
           <tr>

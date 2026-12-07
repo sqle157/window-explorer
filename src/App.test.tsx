@@ -806,3 +806,149 @@ test("search results arriving end a rename begun in the folder", async () => {
   await screen.findByText("notes.txt");
   expect(screen.queryByLabelText("New name")).toBeNull();
 });
+
+// The names of the selected rows, top to bottom.
+const picked = () =>
+  [...document.querySelectorAll("tr.selected td.name")].map(
+    (td) => td.querySelector("input")?.value ?? td.firstChild?.textContent,
+  );
+
+async function clickWith(user: ReturnType<typeof start>, key: "Control" | "Shift", name: string) {
+  await user.keyboard(`{${key}>}`);
+  await user.click(screen.getByText(name));
+  await user.keyboard(`{/${key}}`);
+}
+
+// Three search hits: tri-a.txt, tri-b.txt, tri-c.txt.
+async function three() {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-a.txt"));
+  return user;
+}
+
+test("Ctrl+click adds an entry to the selection, and again takes it out", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+
+  await clickWith(user, "Control", "notes.txt");
+  expect(picked()).toEqual(["Docs", "notes.txt"]);
+
+  await clickWith(user, "Control", "notes.txt");
+  expect(picked()).toEqual(["Docs"]);
+});
+
+test("Shift+click selects the rows in between", async () => {
+  const user = await three();
+
+  await clickWith(user, "Shift", "tri-c.txt");
+  expect(picked()).toEqual(["tri-a.txt", "tri-b.txt", "tri-c.txt"]);
+
+  await clickWith(user, "Shift", "tri-b.txt");
+  expect(picked()).toEqual(["tri-a.txt", "tri-b.txt"]);
+});
+
+test("Shift+arrows grow and shrink the selection", async () => {
+  const user = await three();
+
+  await user.keyboard("{Shift>}{ArrowDown}{ArrowDown}{/Shift}");
+  expect(picked()).toEqual(["tri-a.txt", "tri-b.txt", "tri-c.txt"]);
+
+  await user.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expect(picked()).toEqual(["tri-a.txt", "tri-b.txt"]);
+});
+
+test("a plain arrow goes back to one entry", async () => {
+  const user = await three();
+  await clickWith(user, "Shift", "tri-c.txt");
+
+  await user.keyboard("{ArrowUp}");
+
+  expect(picked()).toEqual(["tri-b.txt"]);
+});
+
+test("Ctrl+A selects every entry, but not from the search box", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await screen.findByText("tri-a.txt");
+  await user.keyboard("{Control>}a{/Control}");
+  expect(picked()).toEqual(["tri-a.txt"]);
+
+  await user.click(screen.getByText("tri-b.txt"));
+  await user.keyboard("{Control>}a{/Control}");
+  expect(picked()).toEqual(["tri-a.txt", "tri-b.txt", "tri-c.txt"]);
+});
+
+test("Delete sends every selected entry in one call", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "notes.txt");
+
+  await user.keyboard("{Delete}");
+
+  expect(await screen.findByText("This folder is empty")).toBeTruthy();
+  expect(calls.filter(([cmd]) => cmd === "delete")).toEqual([
+    ["delete", [`${HOME}\\Docs`, `${HOME}\\notes.txt`]],
+  ]);
+});
+
+test("Delete on several search results removes those hits", async () => {
+  const user = await three();
+  await clickWith(user, "Shift", "tri-b.txt");
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(screen.queryByText("tri-a.txt")).toBeNull());
+  expect(screen.queryByText("tri-b.txt")).toBeNull();
+  expect(calls).toContainEqual(["delete", [`${HOME}\\tri-a.txt`, `${HOME}\\tri-b.txt`]]);
+  await waitFor(() => expect(picked()).toEqual(["tri-c.txt"]));
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("tri");
+});
+
+test("Enter with several selected opens only the entry the keyboard is on", async () => {
+  const user = await three();
+  await clickWith(user, "Shift", "tri-c.txt");
+
+  await user.keyboard("{Enter}");
+
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\tri-c.txt`]));
+  expect(calls.filter(([cmd]) => cmd === "open_path").length).toBe(1);
+});
+
+test("F2 with several selected renames the entry the keyboard is on", async () => {
+  const user = await three();
+  await clickWith(user, "Shift", "tri-b.txt");
+
+  await user.keyboard("{F2}");
+
+  expect(field().value).toBe("tri-b.txt");
+  expect(picked()).toEqual(["tri-b.txt"]);
+});
+
+test("a cancelled delete of several changes nothing", async () => {
+  deleting = false;
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "notes.txt");
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === "list_dir").length).toBe(2));
+  expect(picked()).toEqual(["Docs", "notes.txt"]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("opening a folder goes back to one selected entry", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await clickWith(user, "Control", "Docs");
+
+  await user.keyboard("{Enter}");
+  await screen.findByText("This folder is empty");
+  await user.click(screen.getByText("Back"));
+
+  await screen.findByText("notes.txt");
+  expect(picked()).toEqual(["Docs"]);
+});

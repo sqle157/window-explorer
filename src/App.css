@@ -115,6 +115,11 @@ main {
   background: var(--hover);
 }
 
+/* Shift+click would otherwise also select the text in between. */
+.files tbody {
+  user-select: none;
+}
+
 .files tr.selected {
   background: var(--selected);
 }
