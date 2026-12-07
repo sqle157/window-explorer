@@ -472,6 +472,22 @@ mod tests {
     }
 
     #[test]
+    fn several_entries_go_in_one_operation() {
+        let dir = scratch("several");
+        fs::write(dir.join("a.txt"), "x").unwrap();
+        fs::write(dir.join("b.txt"), "x").unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub").join("c.txt"), "x").unwrap();
+        fs::write(dir.join("kept.txt"), "x").unwrap();
+
+        let all = vec![dir.join("a.txt"), dir.join("b.txt"), dir.join("sub")];
+        let flags =
+            FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        assert_eq!(run(0, Operation::Delete(all), flags), Ok(true));
+        assert_eq!(names(&dir), ["kept.txt"]);
+    }
+
+    #[test]
     fn a_file_another_program_holds_open_stays() {
         let file = scratch("held").join("held.txt");
         fs::write(&file, "x").unwrap();
