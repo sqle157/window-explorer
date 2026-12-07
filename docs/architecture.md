@@ -614,6 +614,12 @@ Known limits:
 - The session is saved on every tab, folder and pane change, with no pause in between; the file is a few hundred bytes.
 - A second start only brings the window forward; a folder given on its command line is not opened.
 - Window size and position are not kept.
+- A tab that fell back is saved at the folder it fell back to. A drive not plugged in at one start is therefore not that tab's folder at the next, even with the drive back.
+- The file is not flushed to disk before it is renamed into place: a power cut right after a save can leave it empty, which starts as no session.
+- A save that fails (the file held open by another program) is logged, not shown, and not tried again until the next change.
+- Nothing limits how many tabs a session file may name; each is opened at start.
+
+Review outcome: nothing blocking. Taken: while a folder that is gone is still being looked for, level by level, no error is shown (before, the first failure stayed on screen until a folder opened); a failed save is logged. Tests added for a second pane opened again after a restored one, and for a folder opened by hand while the fallback is still looking. These were not run again in the app.
 
 ## Deferred
 
