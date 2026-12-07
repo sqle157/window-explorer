@@ -53,10 +53,11 @@ fn notice(folder: &Path, filter: u32) -> io::Result<HANDLE> {
     }
 }
 
-/// Calls `changed` after the contents of `folder` change, and once if the
-/// folder itself is removed or renamed. `changed` runs on the watch's own
+/// Calls `changed(false)` after the contents of `folder` change, and
+/// `changed(true)` once if the folder itself is removed or renamed: the watch
+/// has then ended, even if a folder of that name is made again. `changed` runs on the watch's own
 /// thread and must not drop the watch.
-pub fn watch(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<Watch> {
+pub fn watch(folder: &Path, changed: impl Fn(bool) + Send + 'static) -> io::Result<Watch> {
     let inside = notice(
         folder,
         FILE_NOTIFY_CHANGE_FILE_NAME
@@ -93,7 +94,13 @@ pub fn watch(folder: &Path, changed: impl Fn() + Send + 'static) -> io::Result<W
 
 /// Waits for changes until `stop` is signalled or the folder is gone, then
 /// closes both change handles.
-fn follow(stop: isize, inside: isize, around: Option<isize>, folder: PathBuf, changed: impl Fn()) {
+fn follow(
+    stop: isize,
+    inside: isize,
+    around: Option<isize>,
+    folder: PathBuf,
+    changed: impl Fn(bool),
+) {
     let (stop, inside) = (stop as HANDLE, inside as HANDLE);
     let around = around.map(|around| around as HANDLE);
     let handles: Vec<HANDLE> = [stop, inside].into_iter().chain(around).collect();
@@ -125,7 +132,7 @@ fn follow(stop: isize, inside: isize, around: Option<isize>, folder: PathBuf, ch
                     break 'watching;
                 }
             }
-            changed();
+            changed(false);
         }
         // Before the last report: a removed folder stays until nothing has
         // it open, and the caller should find it gone.
@@ -134,7 +141,7 @@ fn follow(stop: isize, inside: isize, around: Option<isize>, folder: PathBuf, ch
         }
     }
     if gone {
-        changed();
+        changed(true);
     }
 }
 
@@ -144,7 +151,7 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
@@ -156,14 +163,17 @@ mod tests {
         dir
     }
 
-    fn counted(folder: &Path) -> (Watch, Arc<AtomicUsize>) {
+    /// A watch, how often it reported, and whether it said it had ended.
+    fn counted(folder: &Path) -> (Watch, Arc<AtomicUsize>, Arc<AtomicBool>) {
         let count = Arc::new(AtomicUsize::new(0));
-        let seen = count.clone();
-        let watch = watch(folder, move || {
+        let ended = Arc::new(AtomicBool::new(false));
+        let (seen, over) = (count.clone(), ended.clone());
+        let watch = watch(folder, move |last| {
+            over.fetch_or(last, Ordering::SeqCst);
             seen.fetch_add(1, Ordering::SeqCst);
         })
         .unwrap();
-        (watch, count)
+        (watch, count, ended)
     }
 
     /// Whether the count passes `over` within two seconds.
@@ -187,18 +197,19 @@ mod tests {
     #[test]
     fn a_file_created_in_the_folder_is_reported() {
         let dir = scratch("created");
-        let (_watch, count) = counted(&dir);
+        let (_watch, count, ended) = counted(&dir);
 
         fs::write(dir.join("new.txt"), "x").unwrap();
 
         assert!(passes(&count, 0));
+        assert!(!ended.load(Ordering::SeqCst));
     }
 
     #[test]
     fn a_rename_and_a_delete_are_reported() {
         let dir = scratch("renamed");
         fs::write(dir.join("a.txt"), "x").unwrap();
-        let (_watch, count) = counted(&dir);
+        let (_watch, count, _ended) = counted(&dir);
 
         fs::rename(dir.join("a.txt"), dir.join("b.txt")).unwrap();
         assert!(passes(&count, 0));
@@ -211,7 +222,7 @@ mod tests {
     #[test]
     fn many_changes_at_once_are_reported_a_few_times() {
         let dir = scratch("burst");
-        let (_watch, count) = counted(&dir);
+        let (_watch, count, _ended) = counted(&dir);
 
         for n in 0..300 {
             fs::write(dir.join(format!("{n}.txt")), "x").unwrap();
@@ -225,7 +236,7 @@ mod tests {
     #[test]
     fn nothing_is_reported_after_the_watch_is_dropped() {
         let dir = scratch("dropped");
-        let (watch, count) = counted(&dir);
+        let (watch, count, _ended) = counted(&dir);
 
         let started = Instant::now();
         drop(watch);
@@ -238,11 +249,12 @@ mod tests {
     #[test]
     fn the_watched_folder_being_removed_is_reported_and_ends_the_watch() {
         let dir = scratch("removed");
-        let (watch, count) = counted(&dir);
+        let (watch, count, ended) = counted(&dir);
 
         fs::remove_dir(&dir).unwrap();
 
         assert!(passes(&count, 0));
+        assert!(ended.load(Ordering::SeqCst));
         // The watch has let go of it: it is gone, not waiting to be.
         assert!(!dir.exists());
         let started = Instant::now();
@@ -255,17 +267,18 @@ mod tests {
         let dir = scratch("moved");
         let away = dir.with_extension("away");
         let _ = fs::remove_dir_all(&away);
-        let (_watch, count) = counted(&dir);
+        let (_watch, count, ended) = counted(&dir);
 
         fs::rename(&dir, &away).unwrap();
 
         assert!(passes(&count, 0));
+        assert!(ended.load(Ordering::SeqCst));
     }
 
     #[test]
     fn refuses_a_folder_that_is_not_there() {
         let dir = scratch("missing").join("nothing here");
 
-        assert!(watch(&dir, || {}).is_err());
+        assert!(watch(&dir, |_| {}).is_err());
     }
 }

@@ -90,6 +90,9 @@ function App() {
       if (request !== latest.current) return;
       if (remember && listing) setBack((b) => [...b, listing.path]);
       setListing(next);
+      // At once, not at the next draw: a fresh listing of the folder being
+      // left may arrive in between, and must find it is no longer the open one.
+      view.current = { listing: next, selected: 0, picked: null };
       setAddress(next.path);
       setSelected(0);
       setError(null);
@@ -204,35 +207,43 @@ function App() {
 
   /// Lists the open folder again, for something that began when `latest` was
   /// `before`, and selects the row for `path` if one is given. Otherwise the
-  /// selection follows its entries to their new rows. Never throws.
-  async function refresh(before: number, path?: string) {
+  /// selection follows its entries to their new rows. Never throws; true if
+  /// the folder listed.
+  async function refresh(before: number, path?: string): Promise<boolean> {
     const open = view.current.listing;
     // Another folder was asked for since: it is listed already, or about to be.
-    if (before !== latest.current || !open) return;
+    if (before !== latest.current || !open) return false;
     const reading = ++asked.current;
     try {
       const next = await invoke<Listing>("list_dir", { path: open.path });
       const now = view.current;
-      // Only over the folder it is a fresh copy of, and never over a later
-      // reading of it. `latest` is left alone, so a folder still loading from
-      // before arrives as asked.
-      if (before !== latest.current || now.listing?.path !== next.path) return;
-      if (reading < shownReading.current) return;
-      shownReading.current = reading;
-      setListing(next);
+      // Only over the folder it is a fresh copy of. `latest` is left alone, so
+      // a folder still loading from before arrives as asked.
+      if (before !== latest.current || now.listing?.path !== next.path) return true;
+      // Never over a later reading of it: the row asked for is then looked
+      // for in that one.
+      const late = reading < shownReading.current;
+      const entries = late ? now.listing.entries : next.entries;
+      if (!late) {
+        shownReading.current = reading;
+        setListing(next);
+      }
       // Results keep their rows; the folder under them is only kept current.
-      if (showing.current) return;
-      const wanted = next.entries.findIndex((e) => e.path === path);
-      if (wanted >= 0) {
+      if (showing.current) return true;
+      // One pass, not one per selected row: Ctrl+A in a large folder selects them all.
+      const at = new Map(entries.map((entry, row) => [entry.path, row]));
+      const wanted = path === undefined ? undefined : at.get(path);
+      if (wanted !== undefined) {
         setSelected(wanted);
         table.current?.scrollIntoView({ index: wanted });
-        return;
+        return true;
       }
+      if (late) return true;
       const old = now.listing.entries;
-      const rowOf = (row: number) => next.entries.findIndex((e) => e.path === old[row]?.path);
+      const rowOf = (row: number) => at.get(old[row]?.path ?? "") ?? -1;
       // An entry that is gone leaves the keyboard on the row it had.
       const cursor = rowOf(now.selected);
-      const kept = cursor >= 0 ? cursor : Math.max(0, Math.min(now.selected, next.entries.length - 1));
+      const kept = cursor >= 0 ? cursor : Math.max(0, Math.min(now.selected, entries.length - 1));
       setCursor(kept);
       if (now.picked) {
         const rows = new Set([...now.picked.rows].map(rowOf).filter((row) => row >= 0));
@@ -242,12 +253,14 @@ function App() {
           rows.size === 0 && now.picked.rows.size > 0 ? null : { anchor: anchor >= 0 ? anchor : kept, rows },
         );
       }
+      return true;
     } catch (e) {
-      if (before !== latest.current) return;
+      if (before !== latest.current) return false;
       // The open folder no longer lists: removed or renamed. Its parent takes
       // its place, without a way Back to what is not there.
       if (open.parent) go(open.parent, false);
       else setError(String(e));
+      return false;
     }
   }
 
@@ -257,12 +270,26 @@ function App() {
     if (folder) invoke("watch", { path: folder }).catch(() => {});
   }, [folder]);
 
-  const reload = useRef(() => {});
-  reload.current = () => void refresh(latest.current);
-  useEffect(() => {
-    const listening = listen<string>("folder-changed", (event) => {
-      if (event.payload === view.current.listing?.path) reload.current();
+  /// Lists the open folder again. `ended`: the core's watch ended because the
+  /// folder went away.
+  const reload = useRef((_ended?: boolean) => {});
+  reload.current = (ended = false) => {
+    const open = view.current.listing;
+    // Nothing listed yet: the first folder failed, and is tried again.
+    if (!open) return void go(null);
+    refresh(latest.current).then((listed) => {
+      // Still there after all (removed and made again, as a build does to its
+      // output folder): it is watched again.
+      if (ended && listed && view.current.listing?.path === open.path)
+        invoke("watch", { path: open.path }).catch(() => {});
     });
+  };
+  useEffect(() => {
+    const listening = (["folder-changed", "folder-gone"] as const).map((name) =>
+      listen<string>(name, (event) => {
+        if (event.payload === view.current.listing?.path) reload.current(name === "folder-gone");
+      }),
+    );
     // On the window: wherever the keyboard is, and so that the webview does
     // not load the whole page again.
     const onKey = (e: KeyboardEvent) => {
@@ -272,7 +299,7 @@ function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      listening.then((stop) => stop());
+      listening.forEach((one) => one.then((stop) => stop()));
       window.removeEventListener("keydown", onKey);
     };
   }, []);

@@ -1241,7 +1241,7 @@ test("the open folder disappearing opens its parent", async () => {
   await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
   gone.push(`${HOME}\\Docs`);
 
-  await emit("folder-changed", `${HOME}\\Docs`);
+  await emit("folder-gone", `${HOME}\\Docs`);
 
   await waitFor(() => expect(address()).toBe(HOME));
   expect(screen.getByText("notes.txt")).toBeTruthy();
@@ -1260,4 +1260,88 @@ test("an update while search results are showing leaves the results alone", asyn
   expect(screen.queryByText("arrived.txt")).toBeNull();
   await user.clear(screen.getByLabelText("Search"));
   expect(await screen.findByText("arrived.txt")).toBeTruthy();
+});
+
+test("an older reading of the folder does not replace a newer one", async () => {
+  start();
+  await screen.findByText("Docs");
+  let release = () => {};
+  slow[HOME] = new Promise((resolve) => (release = resolve));
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(listings()).toBe(2));
+  delete slow[HOME];
+  outside.push(`${HOME}\\arrived.txt`);
+  await emit("folder-changed", HOME);
+  await screen.findByText("arrived.txt");
+
+  // What the slow, older reading answers: the folder as it was before.
+  outside.length = 0;
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(screen.getByText("arrived.txt")).toBeTruthy();
+});
+
+test("a rename whose listing is overtaken by a newer one still selects the renamed entry", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  let release = () => {};
+  slow[HOME] = new Promise((resolve) => (release = resolve));
+  await user.keyboard("z{Enter}");
+  await waitFor(() => expect(listings()).toBe(2));
+  delete slow[HOME];
+  outside.push(`${HOME}\\arrived.txt`);
+  await emit("folder-changed", HOME);
+  await screen.findByText("arrived.txt");
+
+  release();
+
+  await waitFor(() => expect(picked()).toEqual(["z.txt"]));
+});
+
+test("a watch that ended on a folder that is still there is started again", async () => {
+  start();
+  await screen.findByText("Docs");
+  expect(watched).toEqual([HOME]);
+
+  // Removed and made again by another program before it could be listed.
+  await emit("folder-gone", HOME);
+
+  await waitFor(() => expect(watched).toEqual([HOME, HOME]));
+  expect(address()).toBe(HOME);
+});
+
+test("F5 tries again when no folder could be listed", async () => {
+  gone.push(HOME);
+  start();
+  await screen.findByRole("alert");
+  gone.length = 0;
+
+  fireEvent.keyDown(window, { key: "F5" });
+
+  expect(await screen.findByText("Docs")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a change reported while another folder is opening does not bring the old rows back", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  let openDocs = () => {};
+  slow[`${HOME}\\Docs`] = new Promise((resolve) => (openDocs = resolve));
+  await user.dblClick(screen.getByText("Docs"));
+  await waitFor(() => expect(listings()).toBe(2));
+  let listHome = () => {};
+  slow[HOME] = new Promise((resolve) => (listHome = resolve));
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(listings()).toBe(3));
+
+  // The new folder arrives, and the old one's fresh listing right behind it.
+  openDocs();
+  listHome();
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  await new Promise((r) => setTimeout(r, 50));
+  expect(screen.queryByText("notes.txt")).toBeNull();
+  expect(screen.getByText("This folder is empty")).toBeTruthy();
 });

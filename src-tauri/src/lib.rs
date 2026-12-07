@@ -190,7 +190,9 @@ async fn paste(
 struct Watching(Mutex<Option<watch::Watch>>);
 
 /// Watches the folder `path`, in place of the one watched before: the event
-/// `folder-changed`, carrying `path`, follows each change in it. Only a
+/// `folder-changed`, carrying `path`, follows each change in it, and
+/// `folder-gone` says the folder was removed or renamed and is no longer
+/// watched. Only a
 /// folder `list_dir` answered for recently.
 #[tauri::command]
 async fn watch(
@@ -205,8 +207,9 @@ async fn watch(
     // On a blocking thread, like `list_dir`: a dead share can hold this up.
     tauri::async_runtime::spawn_blocking(move || {
         let (to, folder) = (app.clone(), path.clone());
-        let started = watch::watch(Path::new(&path), move || {
-            let _ = to.emit("folder-changed", &folder);
+        let started = watch::watch(Path::new(&path), move |ended| {
+            let name = if ended { "folder-gone" } else { "folder-changed" };
+            let _ = to.emit(name, &folder);
         })
         .map_err(|e| e.to_string())?;
         let watching = app.state::<Watching>();
