@@ -169,6 +169,7 @@ function App() {
     const first = Math.min(...rows);
     const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
     if (paths.length === 0) return;
+    const shown = showing.current;
     // One at a time: a second Delete would ask for a file already on its way out.
     if (working.current) return;
     working.current = true;
@@ -183,7 +184,7 @@ function App() {
         // inside a deleted folder stays listed until the next search.
         setResults((r) => r && { ...r, hits: r.hits.filter((hit) => !paths.includes(hit.path)) });
         // The keyboard lands where the first of them was, if the same list is up.
-        if (before === latest.current) setSelected(first);
+        if (before === latest.current && showing.current === shown) setSelected(first);
       }
       setError(null);
     } catch (e) {
@@ -205,6 +206,9 @@ function App() {
       // Only over the folder it is a fresh copy of. `latest` is left alone,
       // so a folder still loading from before the operation arrives as asked.
       setListing((l) => (l?.path === next.path ? next : l));
+      // The folder's rows are new: a selection of several, held as row
+      // numbers, could now name other entries. The keyboard's row stays.
+      if (!showing.current) setPicked(null);
       // In results the row keeps its place; in a folder sorting may move it.
       const index = showing.current ? -1 : next.entries.findIndex((e) => e.path === path);
       if (index >= 0) {
@@ -299,9 +303,11 @@ function App() {
     } else if (how.ctrl) {
       const next = new Set(rows);
       if (!next.delete(row)) next.add(row);
-      // The keyboard stays on a selected row while there is one.
-      setCursor(next.has(row) || next.size === 0 ? row : Math.min(...next));
-      setPicked({ anchor: row, rows: next });
+      // The keyboard stays on a selected row while there is one, and Shift
+      // starts from where the keyboard is.
+      const cursor = next.has(row) || next.size === 0 ? row : Math.min(...next);
+      setCursor(cursor);
+      setPicked({ anchor: cursor, rows: next });
     } else setSelected(row);
     table.current?.scrollIntoView({ index: row });
   }

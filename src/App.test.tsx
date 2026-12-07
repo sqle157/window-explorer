@@ -927,7 +927,7 @@ test("F2 with several selected renames the entry the keyboard is on", async () =
   expect(picked()).toEqual(["tri-b.txt"]);
 });
 
-test("a cancelled delete of several changes nothing", async () => {
+test("a cancelled delete of several removes nothing and leaves one row selected", async () => {
   deleting = false;
   const user = start();
   await user.click(await screen.findByText("Docs"));
@@ -936,7 +936,9 @@ test("a cancelled delete of several changes nothing", async () => {
   await user.keyboard("{Delete}");
 
   await waitFor(() => expect(calls.filter(([cmd]) => cmd === "list_dir").length).toBe(2));
-  expect(picked()).toEqual(["Docs", "notes.txt"]);
+  // The list was read again: row numbers from before are not trusted.
+  await waitFor(() => expect(picked()).toEqual(["notes.txt"]));
+  expect(screen.getByText("Docs")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -951,4 +953,28 @@ test("opening a folder goes back to one selected entry", async () => {
 
   await screen.findByText("notes.txt");
   expect(picked()).toEqual(["Docs"]);
+});
+
+test("Shift+arrow after Ctrl+click took a row out starts from the row the keyboard is on", async () => {
+  const user = await three();
+  await clickWith(user, "Control", "tri-c.txt");
+  await clickWith(user, "Control", "tri-c.txt");
+  expect(picked()).toEqual(["tri-a.txt"]);
+
+  await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+
+  expect(picked()).toEqual(["tri-a.txt", "tri-b.txt"]);
+});
+
+test("with nothing selected, Delete, Enter and F2 do nothing", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "Docs");
+  expect(picked()).toEqual([]);
+
+  await user.keyboard("{Delete}{Enter}{F2}");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(calls).toEqual([["list_dir", null]]);
+  expect(screen.queryByLabelText("New name")).toBeNull();
 });
