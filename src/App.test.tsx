@@ -1682,3 +1682,22 @@ test("a folder opening in a hidden tab does not take the watch", async () => {
   await waitFor(() => expect(tabNames()).toEqual(["Docs", "me"]));
   expect(watched).toEqual([HOME, HOME]);
 });
+
+test("Back after a Back that was given up on returns to the folder just left", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.click(screen.getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+  await user.click(screen.getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(address()).toBe("C:\\"));
+  // A folder that never answers, as a dead share would not.
+  slow["C:\\Users"] = new Promise(() => {});
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), `${HOME}\\Docs{Enter}`);
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+
+  await user.click(screen.getByRole("button", { name: "Back" }));
+
+  await waitFor(() => expect(address()).toBe("C:\\"));
+});

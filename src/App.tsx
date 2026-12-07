@@ -437,14 +437,18 @@ function Tab({
     if (listing?.parent) go(listing.parent);
   }
 
-  // Back steps asked for and not yet answered: a second click goes one further.
-  const steps = useRef(0);
+  // The Back step on its way, while it is still the newest thing asked for: a
+  // second click then goes one folder further. One that was given up on (a
+  // dead share, then another folder opened) no longer counts.
+  const stepping = useRef<{ request: number; index: number } | null>(null);
   async function goBack() {
-    const index = back.length - 1 - steps.current;
+    const ahead = stepping.current;
+    const index = ahead && ahead.request === latest.current ? ahead.index - 1 : back.length - 1;
     if (index < 0) return;
-    steps.current++;
+    // The number `go` is about to give its request.
+    const mine = (stepping.current = { request: latest.current + 1, index });
     const opened = await go(back[index], false);
-    steps.current--;
+    if (stepping.current === mine) stepping.current = null;
     // Dropped, with those after it, only once it has opened: one that fails
     // can be tried again.
     if (opened) setBack((b) => b.slice(0, index));
