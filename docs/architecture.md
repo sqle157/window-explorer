@@ -300,8 +300,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 | # | Slice | Depends on | Status |
 |---|---|---|---|
 | 1 | Delete to the Recycle Bin | — | done, see "Slice 1: delete" |
-| 2 | Rename in place, new folder | 1 | next |
-| 3 | Selecting several entries | 1 | |
+| 2 | Rename in place, new folder | 1 | done, see "Slice 2: rename and new folder" |
+| 3 | Selecting several entries | 1 | next |
 | 4 | Copy, cut, paste | 1, 3 | |
 | 5 | A folder changed from outside refreshes | — | |
 | 6 | Tabs | — | |
@@ -368,6 +368,31 @@ Found: **the shell's dialog is not owned by the app's window.** `SetOwnerWindow`
 Known limits:
 - After a delete in search results the list is trimmed, not searched again: what was inside a deleted folder stays listed until the next search.
 - The core's `fileops` tests really recycle a few temp files on every run.
+
+### Slice 2: rename and new folder (2026-12-07)
+
+F2 turns the selected name into a text field, the name without its extension selected; Enter renames, Escape or clicking away leaves it (Explorer applies on clicking away; cancelling is the safer of the two). Ctrl+Shift+N makes "New folder" (or "New folder (2)", …) in the open folder, selects it and starts renaming it; it does nothing while search results are showing. Both go through `IFileOperation` like delete, with the undo record set.
+
+The core checks the name before the shell is asked, so the reason shows in the app and the field stays open: empty, `\ / : * ? " < > |` or a control character, `.` and `..`, a trailing dot or space, and a name already taken in that folder (a change of capitals only is allowed). `rename` takes a path under the same rule as delete and a single name, never a path; `new_folder` takes an existing folder given as `C:\…` or `\\server\share\…`. While a name is being typed, keys go to the field only. One file operation runs at a time.
+
+Seen running (debug app, files made for the purpose in a scratch folder):
+
+| Check | Result |
+|---|---|
+| F2, a new name, Enter | renamed on disk with its content; the row still selected, the list holding the keyboard |
+| F2, a new name, Escape | nothing changed |
+| Rename to a name that is taken | "… already exists in this folder" shown, field still open, both files intact |
+| Rename of a file another program holds open | the shell shows "File In Use"; closing it leaves the name, the field closed, no error |
+| Ctrl+Shift+N twice | "New folder", then "New folder (2)", each selected and in rename; the second renamed where it was made |
+| F2 on a search hit | renamed on disk, the hit shows the new name, the search text stays |
+
+| Not seen | Why |
+|---|---|
+| Ctrl+Z in Explorer undoing a rename done here | Not tried; the undo flags are set. |
+
+Known limits:
+- A renamed search hit is patched in the list, not searched again: what is inside a renamed folder keeps its old path until the next search.
+- The check for a taken name and the rename are two steps; a file created in between is left to the shell's own conflict dialog.
 
 ## Deferred
 
