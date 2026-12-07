@@ -3,6 +3,7 @@ pub mod fileops;
 pub mod indexer;
 pub mod listing;
 pub mod search;
+pub mod watch;
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -184,11 +185,50 @@ async fn paste(
     .map_err(|e| e.to_string())?
 }
 
+/// The watch on the folder on screen. Replacing it ends the one before.
+#[derive(Default)]
+struct Watching(Mutex<Option<watch::Watch>>);
+
+/// Watches the folder `path`, in place of the one watched before: the event
+/// `folder-changed`, carrying `path`, follows each change in it. Only a
+/// folder `list_dir` answered for recently.
+#[tauri::command]
+async fn watch(
+    app: tauri::AppHandle,
+    listed: tauri::State<'_, Listed>,
+    path: String,
+) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    if !listed.holds(&path) {
+        return Err(format!("Not a folder that is open here: {path}"));
+    }
+    // On a blocking thread, like `list_dir`: a dead share can hold this up.
+    tauri::async_runtime::spawn_blocking(move || {
+        let (to, folder) = (app.clone(), path.clone());
+        let started = watch::watch(Path::new(&path), move || {
+            let _ = to.emit("folder-changed", &folder);
+        })
+        .map_err(|e| e.to_string())?;
+        let watching = app.state::<Watching>();
+        let before = watching
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(started);
+        // Ended outside the lock: it waits for the old watch's thread.
+        drop(before);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(Searches::default())
         .manage(Listed::default())
+        .manage(Watching::default())
         .setup(|_| {
             // Off the main thread: the UAC prompt can sit unanswered for as
             // long as it likes without holding up the window.
@@ -196,7 +236,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, list_dir, new_folder, open_path, paste, rename, search
+            copy, delete, list_dir, new_folder, open_path, paste, rename, search, watch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
