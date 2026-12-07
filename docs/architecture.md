@@ -417,7 +417,7 @@ Seen running (debug app, files made for the purpose in a scratch folder, real mo
 | One confirmation covering several entries | This machine shows none for the Recycle Bin. |
 
 Known limits:
-- After a delete or rename the selection is one row, not what was left of the old selection.
+- After a delete (cancelled or not) or a rename the selection is one row, not what was left of the old selection: the folder was read again and row numbers from before are not trusted.
 - No way to move the keyboard without changing the selection (Ctrl+arrows, Ctrl+Space), and no rectangle selection with the mouse.
 
 ## Deferred
