@@ -7,8 +7,9 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | Module | What it does |
 |---|---|
 | `src-tauri/src/main.rs` | Windows entry point; calls `run()`. |
-| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only), `delete` (to the Recycle Bin), `rename`, `new_folder` and `search` (a newer search supersedes the walk of an older one). |
-| `src-tauri/src/fileops.rs` | File operations through the shell (`IFileOperation`): `deletable` (which paths may be removed or renamed), `recycle` (to the Recycle Bin), `named` (which names are allowed), `rename` and `new_folder` (first free of "New folder", "New folder (2)", …). Each operation runs on a thread of its own. |
+| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only), `delete` (to the Recycle Bin), `rename`, `new_folder`, `copy` (to the clipboard), `paste` (from it, into a folder) and `search` (a newer search supersedes the walk of an older one). |
+| `src-tauri/src/fileops.rs` | File operations through the shell (`IFileOperation`): `deletable` (which paths may be removed or renamed), `recycle` (to the Recycle Bin), `named` (which names are allowed), `rename`, `new_folder` (first free of "New folder", "New folder (2)", …) and `transfer` (copy or move into a folder). Each operation runs on a thread of its own. |
+| `src-tauri/src/clipboard.rs` | File lists on the Windows clipboard, in Explorer's format: `pack` / `unpack` (`CF_HDROP` bytes), `moving` (copy or cut), `put`, `take`, `clear`. |
 | `src-tauri/src/listing.rs` | `Entry`, `resolve` (typed path made absolute) and `list_dir` (folders first, then by name). |
 | `src-tauri/src/search.rs` | `search`: walks a folder tree for names matching every word of a query, capped, skipping unreadable folders and never entering junctions. |
 | `indexer/src/record.rs` | NTFS file records parsed from bytes: fixup check, every long name with its parent, extension records, `$MFT` extents. No disk access. |
@@ -33,6 +34,8 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 - Delete: Delete key on the selected entries, all in one call → `delete` command → `fileops::deletable`, then `fileops::recycle` (the shell asks and reports in its own dialogs) → `true` lists the folder again or drops the search hit; `false` (cancelled) changes nothing.
 - Rename: F2 turns the selected name into a text field (Enter applies, Escape or clicking away cancels) → `rename` command → `fileops::deletable` and `fileops::named`, a taken name refused, then the shell → the new full path; the folder is listed again with that row selected, or the search hit is patched. A refusal keeps the field open.
 - New folder: Ctrl+Shift+N (not in search results) → `new_folder` command → `fileops::new_folder` → its full path; the folder is listed again, the new row selected and put into rename.
+- Copy, cut: Ctrl+C / Ctrl+X on the selected entries → `copy` command → `fileops::targets`, then `clipboard::put`.
+- Paste: Ctrl+V (not in search results) → `paste` command with the open folder only → `clipboard::take` (the sources are never named by the UI) → `fileops::transfer` (copy or move through the shell; a copy into its own folder gets "name - Copy") → a pasted cut empties the clipboard → the folder is listed again.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->

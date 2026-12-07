@@ -27,7 +27,7 @@ Cloud drives, FTP, MTP phones, Git integration, file tagging, content (full-text
 | 6 | `FSCTL_ENUM_USN_DATA` enumerates a drive in a few seconds, so no hand-written `$MFT` parser is needed | measured 2026-12-02, **does not hold**: C: (2.20M entries) 20.8 s cold, 6.9–7.8 s warm; D: (2.23M entries) 35.3 s cold, 5.0–5.5 s warm. Reading `$MFT` directly takes 2.8–4.1 s per drive cold, so a parser is needed after all. See "Search spike". |
 | 7 | A linear scan over ~2M in-memory filenames answers a query in under 50 ms, so no index structure is needed | measured 2026-12-02, holds with a result cap: a word scans in 3–13 ms per drive on one thread (1.5–4 ms across cores). Only a one-letter query is slow (39–80 ms), and that time is collecting 4M matches, which a cap removes. |
 | 8 | A virtualised list in WebView2 scrolls a 100k-entry folder smoothly | measured 2026-12-02, holds: 100k files, release build — scrolling 8.3 ms median / 12 ms worst frame with 23 rows in the DOM; folder load 330–680 ms from request to first rows (one JSON response). Debug builds take ~1.5 s for the same load. |
-| 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | holds for delete, seen 2026-12-02 (milestone 3, slice 1); its dialogs are top-level windows, not owned by the app. Copy and move still to see. |
+| 9 | The shell's `IFileOperation` is good enough for copy/move/delete (native progress, conflict prompts, undo) | holds for delete, seen 2026-12-02 (milestone 3, slice 1); its dialogs are top-level windows, not owned by the app. Holds for copy and move, seen 2026-12-07 (slice 4): the shell's "Replace or Skip Files" and "Interrupted Action" windows come up as in Explorer. |
 
 ## Shape
 
@@ -302,8 +302,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 | 1 | Delete to the Recycle Bin | — | done, see "Slice 1: delete" |
 | 2 | Rename in place, new folder | 1 | done, see "Slice 2: rename and new folder" |
 | 3 | Selecting several entries | 1 | done, see "Slice 3: selecting several entries" |
-| 4 | Copy, cut, paste | 1, 3 | next |
-| 5 | A folder changed from outside refreshes | — | |
+| 4 | Copy, cut, paste | 1, 3 | done, see "Slice 4: copy, cut, paste" |
+| 5 | A folder changed from outside refreshes | — | next |
 | 6 | Tabs | — | |
 | 7 | Two panes | 6 | |
 | 8 | Session restore, one app instance | 6, 7 | |
@@ -419,6 +419,37 @@ Seen running (debug app, files made for the purpose in a scratch folder, real mo
 Known limits:
 - After a delete (cancelled or not) or a rename the selection is one row, not what was left of the old selection: the folder was read again and row numbers from before are not trusted.
 - No way to move the keyboard without changing the selection (Ctrl+arrows, Ctrl+Space), and no rectangle selection with the mouse.
+
+### Slice 4: copy, cut, paste (2026-12-07)
+
+Ctrl+C and Ctrl+X put the selected entries on the Windows clipboard as Explorer does: a `CF_HDROP` file list and a "Preferred DropEffect" value (copy or move). Ctrl+V reads the clipboard in the core and copies or moves what is there into the open folder as one `IFileOperation`. Ctrl+V does nothing in search results, with text on the clipboard, or while another file operation runs. The Tauri clipboard plugin was not used: it handles text and images, not files.
+
+The UI never names what is pasted: `paste` takes the target folder only (an existing folder given as `C:\…` or `\\server\share\…`), and the sources come from the clipboard. `copy` checks its paths with the same rule as delete. A copy into the folder it came from gets "name - Copy", then "name - Copy (2)", chosen by the core; a cut pasted where it already is does nothing. After a cut is pasted the clipboard is emptied, unless its change count shows something else was put there meanwhile.
+
+Seen running (debug app, two scratch folders, real mouse clicks, the clipboard read and set from PowerShell):
+
+| Check | Result |
+|---|---|
+| Ctrl+C on two files, read outside the app | both paths on the clipboard, drop effect 1 (copy) |
+| Paste in another folder | copies in both folders, same content |
+| Ctrl+X on a file, paste in another folder | drop effect 2 (move); the file exists only in the target; the clipboard holds no file list afterwards |
+| Copy pasted into its own folder | "… - Copy.txt" appears |
+| Paste where the name exists | the shell's "Replace or Skip Files" window; closing it leaves the target's file as it was, no error |
+| A file list put on the clipboard by PowerShell's `Set-Clipboard -Path` | pastes here |
+| Text on the clipboard, Ctrl+V | nothing changes, no window, no error, the text stays |
+| A folder pasted into itself | the shell's "1 Interrupted Action" window; closing it leaves the folder as it was, no error |
+
+| Not seen | Why |
+|---|---|
+| A copy made in Explorer itself pasted here, and the other way round | The file list was set and read through PowerShell, which uses the same clipboard formats; Explorer's own windows were not driven. |
+| A copy big enough for the shell's progress window | Only small files were used. |
+| A paste from a program that puts files on the clipboard only as a data object without `CF_HDROP` | None at hand. |
+
+Known limits:
+- Entries that were cut are not dimmed.
+- A paste goes into the open folder only, not into a selected folder.
+- After a paste the pasted entries are not selected.
+- The paths on the clipboard are taken as they are: they come from whatever program put them there.
 
 ## Deferred
 
