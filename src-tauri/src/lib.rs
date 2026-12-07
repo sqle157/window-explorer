@@ -67,11 +67,44 @@ fn open_path(path: String) -> Result<(), String> {
 #[tauri::command]
 async fn delete(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<bool, String> {
     let targets = fileops::targets(&paths)?;
-    // The shell's dialogs belong to this window, so they stay in front of it.
-    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let owner = owner(&window)?;
     tauri::async_runtime::spawn_blocking(move || fileops::recycle(owner, &targets))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The window's handle, for the shell to show its dialogs for.
+fn owner(window: &tauri::WebviewWindow) -> Result<isize, String> {
+    Ok(window.hwnd().map_err(|e| e.to_string())?.0 as isize)
+}
+
+/// Renames a file or folder where it is. Returns its new full path, or
+/// nothing if the user cancelled a shell dialog.
+#[tauri::command]
+async fn rename(
+    window: tauri::WebviewWindow,
+    path: String,
+    name: String,
+) -> Result<Option<String>, String> {
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || fileops::rename(owner, &path, &name))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|renamed| renamed.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Makes a folder with a free name in `parent`. Returns its full path, or
+/// nothing if the user cancelled a shell dialog.
+#[tauri::command]
+async fn new_folder(
+    window: tauri::WebviewWindow,
+    parent: String,
+) -> Result<Option<String>, String> {
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || fileops::new_folder(owner, &parent))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|made| made.map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -85,7 +118,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            delete, list_dir, open_path, search
+            delete, list_dir, new_folder, open_path, rename, search
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

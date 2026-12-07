@@ -3,6 +3,7 @@
 
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
@@ -10,33 +11,31 @@ use windows::Win32::UI::Shell::{
     FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD,
     FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
 };
-use windows::core::HSTRING;
+use windows::core::{HSTRING, PCWSTR};
 
 /// The path, if it is something `recycle` may be asked to remove: an existing
 /// file or folder named by a full path, and not a whole drive.
 pub fn deletable(path: &str) -> Result<&Path, String> {
-    let target = Path::new(path);
     // Not `exists()`: a link whose target is gone is still there to delete.
+    ordinary(path)
+        .filter(|target| target.parent().is_some() && target.symlink_metadata().is_ok())
+        .ok_or_else(|| format!("Not a file or folder that can be deleted: {path}"))
+}
+
+/// The path, if it is a full one in a form this module acts on.
+fn ordinary(path: &str) -> Option<&Path> {
+    let target = Path::new(path);
     // `C:\Windows\..` is a drive too: refused as written, never resolved.
     let plain = !target
         .components()
         .any(|part| matches!(part, Component::ParentDir));
     // `C:\…` or `\\server\share\…`, the forms a listing gives. Device and
     // long-path forms (`\\?\…`) can name a volume in ways not checked here.
-    let ordinary = matches!(
+    let local = matches!(
         target.components().next(),
         Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..))
     );
-    if plain
-        && ordinary
-        && target.is_absolute()
-        && target.parent().is_some()
-        && target.symlink_metadata().is_ok()
-    {
-        Ok(target)
-    } else {
-        Err(format!("Not a file or folder that can be deleted: {path}"))
-    }
+    (plain && local && target.is_absolute()).then_some(target)
 }
 
 /// What a request to delete `paths` may act on: all of them, or nothing.
@@ -57,14 +56,103 @@ pub fn targets(paths: &[String]) -> Result<Vec<PathBuf>, String> {
 pub fn recycle(owner: isize, paths: &[PathBuf]) -> Result<bool, String> {
     run(
         owner,
-        paths,
+        Operation::Delete(paths.to_vec()),
         FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | FOF_WANTNUKEWARNING,
     )
 }
 
-/// Deletes `paths` in one shell operation. `owner` is a window handle, or 0.
-fn run(owner: isize, paths: &[PathBuf], flags: FILEOPERATION_FLAGS) -> Result<bool, String> {
-    let paths = paths.to_vec();
+/// `name`, if it can be an entry's name: one name, not a path, and nothing
+/// Windows would refuse or silently alter.
+pub fn named(name: &str) -> Result<&str, String> {
+    let forbidden = |c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c);
+    if name.trim().is_empty() {
+        Err("A name cannot be empty".into())
+    } else if name.contains(forbidden) {
+        Err(format!(
+            r#"A name cannot contain \ / : * ? " < > | : {name}"#
+        ))
+    } else if name.ends_with(['.', ' ']) {
+        // Windows would drop it without a word, and `.` and `..` are not names.
+        Err(format!("A name cannot end with a dot or a space: {name:?}"))
+    } else {
+        Ok(name)
+    }
+}
+
+/// Gives the file or folder at `path` the name `name`, in the same folder,
+/// and returns its new full path. `Ok(None)`: cancelled in a shell dialog.
+pub fn rename(owner: isize, path: &str, name: &str) -> Result<Option<PathBuf>, String> {
+    rename_with(owner, path, name, FOF_ALLOWUNDO | FOFX_ADDUNDORECORD)
+}
+
+fn rename_with(
+    owner: isize,
+    path: &str,
+    name: &str,
+    flags: FILEOPERATION_FLAGS,
+) -> Result<Option<PathBuf>, String> {
+    let from =
+        deletable(path).map_err(|_| format!("Not a file or folder that can be renamed: {path}"))?;
+    let renamed = from.with_file_name(named(name)?);
+    let old = from.file_name().unwrap_or_default().to_string_lossy();
+    if old == name {
+        return Ok(Some(renamed));
+    }
+    // Checked here so the reason shows in the app, not in a shell dialog. The
+    // same name in other capitals is this entry itself, which may be renamed.
+    if old.to_lowercase() != name.to_lowercase() && renamed.symlink_metadata().is_ok() {
+        return Err(format!("{name} already exists in this folder"));
+    }
+    let done = run(
+        owner,
+        Operation::Rename(from.to_path_buf(), name.into()),
+        flags,
+    )?;
+    Ok(done.then_some(renamed))
+}
+
+/// Makes a folder in `parent` under the first free of "New folder",
+/// "New folder (2)", … and returns its full path.
+pub fn new_folder(owner: isize, parent: &str) -> Result<Option<PathBuf>, String> {
+    new_folder_with(owner, parent, FOF_ALLOWUNDO | FOFX_ADDUNDORECORD)
+}
+
+fn new_folder_with(
+    owner: isize,
+    parent: &str,
+    flags: FILEOPERATION_FLAGS,
+) -> Result<Option<PathBuf>, String> {
+    let folder = ordinary(parent)
+        .filter(|folder| folder.is_dir())
+        .ok_or_else(|| format!("Not a folder a new one can be made in: {parent}"))?;
+    let name = (1..)
+        .map(|n| match n {
+            1 => "New folder".to_string(),
+            n => format!("New folder ({n})"),
+        })
+        .find(|name| folder.join(name).symlink_metadata().is_err())
+        .expect("an endless range");
+    let made = folder.join(&name);
+    let done = run(
+        owner,
+        Operation::NewFolder(folder.to_path_buf(), name),
+        flags,
+    )?;
+    Ok(done.then_some(made))
+}
+
+/// One thing to ask of the shell.
+enum Operation {
+    Delete(Vec<PathBuf>),
+    /// An entry, and its new name in the same folder.
+    Rename(PathBuf, String),
+    /// A folder, and the name of the folder to make in it.
+    NewFolder(PathBuf, String),
+}
+
+/// Does `operation` as one shell operation. `owner` is a window handle, or 0.
+/// `Ok(false)`: cancelled in a shell dialog.
+fn run(owner: isize, operation: Operation, flags: FILEOPERATION_FLAGS) -> Result<bool, String> {
     // A thread of its own: the shell needs a single-threaded COM apartment,
     // and runs its dialogs' message loop on the thread that asks.
     let worker = std::thread::spawn(move || {
@@ -77,20 +165,35 @@ fn run(owner: isize, paths: &[PathBuf], flags: FILEOPERATION_FLAGS) -> Result<bo
             // SAFETY: plain COM calls on objects created and kept on this
             // thread; every pointer passed outlives its call.
             unsafe {
-                let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-                operation.SetOperationFlags(flags)?;
+                let shell: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+                shell.SetOperationFlags(flags)?;
                 if owner != 0 {
-                    operation.SetOwnerWindow(HWND(owner as _))?;
+                    shell.SetOwnerWindow(HWND(owner as _))?;
                 }
-                for path in &paths {
-                    let item: IShellItem =
-                        SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
-                    operation.DeleteItem(&item, None)?;
+                let item = |path: &Path| -> windows::core::Result<IShellItem> {
+                    SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)
+                };
+                match &operation {
+                    Operation::Delete(paths) => {
+                        for path in paths {
+                            shell.DeleteItem(&item(path)?, None)?;
+                        }
+                    }
+                    Operation::Rename(path, name) => {
+                        shell.RenameItem(&item(path)?, &HSTRING::from(name), None)?;
+                    }
+                    Operation::NewFolder(parent, name) => shell.NewItem(
+                        &item(parent)?,
+                        FILE_ATTRIBUTE_DIRECTORY.0,
+                        &HSTRING::from(name),
+                        PCWSTR::null(),
+                        None,
+                    )?,
                 }
-                let performed = operation.PerformOperations();
+                let performed = shell.PerformOperations();
                 // A cancelled dialog shows up here, sometimes as an error
                 // from the call above as well: it is not a failure.
-                if operation.GetAnyOperationsAborted()?.as_bool() {
+                if shell.GetAnyOperationsAborted()?.as_bool() {
                     return Ok(false);
                 }
                 performed.map(|()| true)
@@ -102,7 +205,7 @@ fn run(owner: isize, paths: &[PathBuf], flags: FILEOPERATION_FLAGS) -> Result<bo
     });
     worker
         .join()
-        .map_err(|_| "The delete stopped unexpectedly".to_string())?
+        .map_err(|_| "The operation stopped unexpectedly".to_string())?
 }
 
 #[cfg(test)]
@@ -126,9 +229,130 @@ mod tests {
     fn recycle_quietly(path: &Path) -> Result<bool, String> {
         run(
             0,
-            &[path.to_path_buf()],
+            Operation::Delete(vec![path.to_path_buf()]),
             FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI,
         )
+    }
+
+    /// Every shell dialog off, undo kept.
+    fn quiet() -> FILEOPERATION_FLAGS {
+        FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    }
+
+    fn rename_quietly(path: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+        rename_with(0, &path.to_string_lossy(), name, quiet())
+    }
+
+    /// The names in `dir`, as the disk spells them, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_renamed_file_has_the_new_name_only() {
+        let dir = scratch("rename-file");
+        fs::write(dir.join("a.txt"), "content").unwrap();
+
+        let renamed = rename_quietly(&dir.join("a.txt"), "b.txt");
+
+        assert_eq!(renamed, Ok(Some(dir.join("b.txt"))));
+        assert_eq!(names(&dir), ["b.txt"]);
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "content");
+    }
+
+    #[test]
+    fn a_renamed_folder_keeps_its_contents() {
+        let dir = scratch("rename-folder");
+        fs::create_dir(dir.join("old")).unwrap();
+        fs::write(dir.join("old").join("in.txt"), "x").unwrap();
+
+        let renamed = rename_quietly(&dir.join("old"), "new");
+
+        assert_eq!(renamed, Ok(Some(dir.join("new"))));
+        assert_eq!(names(&dir), ["new"]);
+        assert!(dir.join("new").join("in.txt").exists());
+    }
+
+    #[test]
+    fn a_rename_that_only_changes_capitals_is_allowed() {
+        let dir = scratch("rename-case");
+        fs::write(dir.join("a.txt"), "x").unwrap();
+
+        let renamed = rename_quietly(&dir.join("a.txt"), "A.txt");
+
+        assert_eq!(renamed, Ok(Some(dir.join("A.txt"))));
+        assert_eq!(names(&dir), ["A.txt"]);
+    }
+
+    #[test]
+    fn refuses_a_name_that_is_taken() {
+        let dir = scratch("rename-taken");
+        fs::write(dir.join("a.txt"), "a").unwrap();
+        fs::write(dir.join("b.txt"), "b").unwrap();
+
+        for taken in ["b.txt", "B.TXT"] {
+            let refused = rename_quietly(&dir.join("a.txt"), taken).unwrap_err();
+            assert!(refused.contains("already exists"), "{refused}");
+        }
+        assert_eq!(names(&dir), ["a.txt", "b.txt"]);
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b");
+    }
+
+    #[test]
+    fn refuses_a_name_windows_does_not_allow() {
+        let dir = scratch("rename-bad");
+        fs::write(dir.join("a.txt"), "x").unwrap();
+
+        for bad in [
+            "", "   ", "a/b", r"a\b", "a:b", "a*", "a?", "\"a\"", "a<b", "a>b", "a|b", ".", "..",
+            "a.", "a ",
+        ] {
+            assert!(named(bad).is_err(), "{bad:?}");
+            assert!(rename_quietly(&dir.join("a.txt"), bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(named("Báo cáo (2).txt"), Ok("Báo cáo (2).txt"));
+        assert_eq!(names(&dir), ["a.txt"]);
+    }
+
+    #[test]
+    fn refuses_to_rename_what_is_not_there() {
+        let dir = scratch("rename-missing");
+        assert!(rename_quietly(&dir.join("nothing.txt"), "b.txt").is_err());
+        assert!(rename_with(0, "relative.txt", "b.txt", quiet()).is_err());
+    }
+
+    #[test]
+    fn a_new_folder_gets_the_first_free_name() {
+        let dir = scratch("new-folder");
+        let parent = dir.to_string_lossy();
+
+        let first = new_folder_with(0, &parent, quiet());
+        let second = new_folder_with(0, &parent, quiet());
+
+        assert_eq!(first, Ok(Some(dir.join("New folder"))));
+        assert_eq!(second, Ok(Some(dir.join("New folder (2)"))));
+        assert!(dir.join("New folder").is_dir() && dir.join("New folder (2)").is_dir());
+    }
+
+    #[test]
+    fn refuses_a_new_folder_where_there_is_no_folder() {
+        let dir = scratch("new-folder-bad");
+        fs::write(dir.join("file.txt"), "x").unwrap();
+
+        for parent in [
+            dir.join("missing"),
+            dir.join("file.txt"),
+            PathBuf::from("relative"),
+        ] {
+            let refused = new_folder_with(0, &parent.to_string_lossy(), quiet());
+            assert!(refused.is_err(), "{parent:?}");
+        }
+        assert_eq!(names(&dir), ["file.txt"]);
     }
 
     #[test]
