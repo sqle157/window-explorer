@@ -74,7 +74,7 @@ Why not elevate the whole app: Windows blocks drag-and-drop between elevated and
 | Tauri 2 | Rust for filesystem and NTFS work, WebView2 for UI; chosen over pure-Rust GPU UI to avoid hand-building every widget. |
 | React + TypeScript + Vite | The UI libraries below are React-only and cover the hardest widgets here. |
 | Virtuoso | Virtualised details and grid lists. |
-| zustand | Planned for tab, pane and selection state; not added. Each tab is a component that keeps its own state (milestone 3, slice 6). To be looked at again if panes need to share state. |
+| zustand | Planned for tab, pane and selection state; not added. Each tab is a component that keeps its own state (milestone 3, slice 6). Panes (slice 7) did not need it either: the window keeps three small facts above them. |
 | base-ui | Accessible menus, dialogs, popovers. |
 | cmdk | Launcher palette (milestone 6). |
 | shiki | Syntax highlighting in text preview (milestone 5). |
@@ -305,8 +305,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 | 4 | Copy, cut, paste | 1, 3 | done, see "Slice 4: copy, cut, paste" |
 | 5 | A folder changed from outside refreshes | — | done, see "Slice 5: following outside changes" |
 | 6 | Tabs | — | done, see "Slice 6: tabs" |
-| 7 | Two panes | 6 | next |
-| 8 | Session restore, one app instance | 6, 7 | |
+| 7 | Two panes | 6 | done, see "Slice 7: two panes" |
+| 8 | Session restore, one app instance | 6, 7 | next |
 
 Slice 1 comes first because it carries the one unknown: driving `IFileOperation` (COM, its own thread, its own dialogs) from a Tauri command. If that cannot be made to work, or its dialogs cannot be parented to the app's window, slices 2 and 4 are re-planned around another API before anything is built on it.
 
@@ -532,6 +532,42 @@ Known limits:
 - A hidden tab does not notice its folder being removed until it comes to the front, and then opens the parent.
 - Each tab's rows stay in memory while it is hidden (the 25 or so in view, and its whole listing).
 - Quick switching makes the slice 5 limit "two watch requests finishing out of order" a little more likely; the next switch or F5 puts it right. Not seen.
+
+### Slice 7: two panes (2026-12-07)
+
+Ctrl+Shift+S, or the Split button at the right of the tab row, puts a second pane beside the first, on the folder the first is in; the same key or button closes it, with its tabs. Each pane has its own row of tabs, and Ctrl+T, Ctrl+W and Ctrl+Tab act on the pane with the keyboard. Closing the last tab of the second pane closes that pane; the first always keeps a tab. Tab and Shift+Tab in a file list move the keyboard to the other pane's list; with one pane the key is left alone. Ctrl+Shift+C copies the selected entries into the folder in front in the other pane and Ctrl+Shift+X moves them, through the shell as a paste does, without touching the clipboard.
+
+The tab shell of slice 6 is now a `Pane` component and `App` shows one or two. `App` keeps only whether the window is split, which pane is active, and the folder in front in each (the target of a copy or move). The active pane is the one the keyboard is in, or that was clicked in last: it follows focus, so nothing else has to be kept in step. The second pane exists only while the window is split; closing it discards its tabs. Tab numbers come from one counter for the window, because the core tells searches apart by tab number.
+
+In the core, `Watching` holds a watch per pane number (0 or 1) instead of one in all: `watch(pane, path)` replaces that pane's, `unwatch(pane)` ends it when the pane closes. The events are unchanged. The new command `send(paths, dest, moving)` is built from what was there: the rule for named entries that `delete` and `copy` apply (`fileops::targets`), the rule for a target folder that `paste` applies (one this app listed recently), then the same shell operation as a paste (`fileops::transfer`).
+
+Seen running (debug app, a scratch folder with two sub-folders, keys and clicks sent to the page, window 800 px wide):
+
+| Check | Result |
+|---|---|
+| Ctrl+Shift+S | a second pane on the same folder, 400 and 401 px wide; its list has the keyboard |
+| Tab, Tab, Shift+Tab | the keyboard goes to the left list, the right, the left; the active pane follows |
+| Two files selected on the left, Ctrl+Shift+C | both in both folders with the same content; shown on the right 660 ms later; the clipboard still held what it held before |
+| One file selected, Ctrl+Shift+X | on disk only in the right folder; gone from the left pane, shown on the right |
+| Ctrl+Shift+C where the name exists | the shell's "Replace or Skip Files" window comes up |
+| A file made from outside in the right pane's folder while the left has the keyboard, then one in the left's | each shows in its own pane only, 322 and 342 ms later |
+| `send` asked for a folder never listed | refused: "Not a folder that is open here"; nothing copied |
+| Ctrl+Shift+S again | one pane, its list has the keyboard; a file made in the folder the closed pane showed lists nothing, and the left pane still follows its own folder |
+
+| Not seen | Why |
+|---|---|
+| Closing the "Replace or Skip Files" window leaves the target as it was | On the day, something on this machine answered that window by itself a second or two after it opened, and the file was replaced. It did the same for a copy started from PowerShell through the Windows shell, with this app not involved, so it is not this app; what it is was not found. Seen for a paste in slice 4. |
+| The keys from a real keyboard | Sent through the debugger. In a debug build WebView2 may keep Ctrl+Shift+C for its developer tools; it did not when sent this way. |
+| A move or copy of search hits, and a failing one, in the running app | Covered by tests only. |
+| Panes in a narrow window | 800 px only; the panes are equal halves and do not stack. |
+
+Known limits:
+- Two panes at most, in equal halves side by side; no divider to drag, and the split is not remembered (slice 8).
+- With the same folder in front in both panes, each change is listed once per pane.
+- The other pane learns of a copy or move from its own watch, 300 ms later; a folder that cannot be watched (some network shares) shows it only after F5.
+- A pane closed while its watch request is still on its way can leave that watch running until the pane is opened again; its reports are ignored unless the other pane shows the same folder, which then lists once more than needed.
+- Ctrl+Shift+C and Ctrl+Shift+X work from the file list only, and do nothing with one pane or before the other pane has listed a folder.
+- A move of search hits trims them from the results; what was inside a moved folder stays listed until the next search (as for a delete).
 
 ## Deferred
 
