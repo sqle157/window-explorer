@@ -74,9 +74,21 @@ pub fn named(name: &str) -> Result<&str, String> {
     } else if name.ends_with(['.', ' ']) {
         // Windows would drop it without a word, and `.` and `..` are not names.
         Err(format!("A name cannot end with a dot or a space: {name:?}"))
+    } else if device(name) {
+        Err(format!("Windows keeps this name for a device: {name}"))
     } else {
         Ok(name)
     }
+}
+
+/// Whether `name`, up to its first dot, is one Windows reserves (`NUL`,
+/// `COM1`): such a path names the device, not a file.
+fn device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
 /// Gives the file or folder at `path` the name `name`, in the same folder,
@@ -317,6 +329,25 @@ mod tests {
         }
         assert_eq!(named("Báo cáo (2).txt"), Ok("Báo cáo (2).txt"));
         assert_eq!(names(&dir), ["a.txt"]);
+    }
+
+    #[test]
+    fn refuses_a_device_name() {
+        for bad in [
+            "CON",
+            "nul",
+            "Aux",
+            "PRN",
+            "COM1",
+            "lpt9",
+            "NUL.txt",
+            "con.tar.gz",
+        ] {
+            assert!(named(bad).is_err(), "{bad:?}");
+        }
+        for fine in ["console.txt", "com", "COM0", "null", "a.con"] {
+            assert_eq!(named(fine), Ok(fine));
+        }
     }
 
     #[test]

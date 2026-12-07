@@ -66,6 +66,7 @@ beforeEach(() => {
     if (cmd === "rename") {
       const { path, name } = args as { path: string; name: string };
       calls.push([cmd, [path, name]]);
+      await slow.rename;
       if (renameFails) throw renameFails;
       renamed[path] = `${parentOf(path)}\\${name}`;
       return renamed[path];
@@ -73,6 +74,7 @@ beforeEach(() => {
     if (cmd === "new_folder") {
       const parent = (args as { parent: string }).parent;
       calls.push([cmd, parent]);
+      await slow.new_folder;
       made.push(`${parent}\\New folder`);
       return `${parent}\\New folder`;
     }
@@ -716,4 +718,73 @@ test("F2 on a search result renames that hit", async () => {
   expect(calls).toContainEqual(["rename", [`${HOME}\\tri-b.txt`, "tri-z.txt"]]);
   expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("tri");
   expect(queries).toEqual(["tri"]);
+});
+
+test("a rename that finishes after its field was left does not take the keyboard", async () => {
+  let finish = () => {};
+  slow.rename = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  await user.clear(field());
+  await user.keyboard("todo.txt{Enter}");
+
+  await user.click(screen.getByLabelText("Search"));
+  finish();
+  await screen.findByText("todo.txt");
+
+  expect(document.activeElement).toBe(screen.getByLabelText("Search"));
+  await user.keyboard("{Backspace}");
+  expect(address()).toBe(HOME);
+});
+
+test("a rename that finishes under search results leaves their selection alone", async () => {
+  let finish = () => {};
+  slow.rename = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  await user.clear(field());
+  await user.keyboard("todo.txt{Enter}");
+
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await screen.findByText("tri-a.txt");
+  finish();
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === "list_dir").length).toBe(2));
+  await new Promise((r) => setTimeout(r, 20));
+
+  expect(screen.getByText("tri-a.txt").closest("tr")?.className).toBe("selected");
+});
+
+test("a new folder that arrives after the list was left is not put into rename", async () => {
+  let finish = () => {};
+  slow.new_folder = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{Control>}{Shift>}N{/Shift}{/Control}");
+
+  await user.click(screen.getByLabelText("Address"));
+  finish();
+  await screen.findByText("New folder");
+
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByLabelText("Address"));
+});
+
+test("search results arriving end a rename begun in the folder", async () => {
+  let arrive = () => {};
+  slow.tri = new Promise((resolve) => (arrive = resolve));
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  // Past the pause in typing: the search is out, its answer is not in.
+  await new Promise((r) => setTimeout(r, 200));
+  await user.click(screen.getByText("notes.txt"));
+  await user.keyboard("{F2}");
+  arrive();
+  await screen.findByText("tri-a.txt");
+
+  await user.clear(screen.getByLabelText("Search"));
+  await screen.findByText("notes.txt");
+  expect(screen.queryByLabelText("New name")).toBeNull();
 });

@@ -114,6 +114,8 @@ function App() {
         const found = await invoke<Found>("search", { path: folder, query });
         if (request !== latestSearch.current) return;
         setResults(found);
+        // The rows are replaced: a name being edited in one of them is dropped.
+        setRenaming(null);
         setSelected(0);
         setError(null);
         setBusy(false);
@@ -121,6 +123,7 @@ function App() {
         if (request !== latestSearch.current) return;
         setError(String(e));
         setResults(null);
+        setRenaming(null);
         setSelected(0);
         setBusy(false);
       }
@@ -128,6 +131,9 @@ function App() {
     return () => clearTimeout(timer);
   }, [query, folder]);
 
+  // What is showing now, for code that resumes after a file operation.
+  const showing = useRef(results);
+  showing.current = results;
   const entries = results?.hits ?? listing?.entries ?? [];
   // A list that got shorter under the selection (a delete) keeps a row selected.
   useEffect(() => {
@@ -181,7 +187,7 @@ function App() {
       // so a folder still loading from before the operation arrives as asked.
       setListing((l) => (l?.path === next.path ? next : l));
       // In results the row keeps its place; in a folder sorting may move it.
-      const index = results ? -1 : next.entries.findIndex((e) => e.path === path);
+      const index = showing.current ? -1 : next.entries.findIndex((e) => e.path === path);
       if (index >= 0) {
         setSelected(index);
         table.current?.scrollIntoView({ index });
@@ -197,8 +203,8 @@ function App() {
     scroller.current?.focus();
   }
 
-  /// Gives `entry` the name typed into its field.
-  async function rename(entry: Entry) {
+  /// Gives `entry` the name typed into `field`.
+  async function rename(entry: Entry, field: HTMLInputElement) {
     const name = renaming?.text ?? entry.name;
     if (name === entry.name) return stopRenaming();
     if (working.current) return;
@@ -218,7 +224,10 @@ function App() {
             },
         );
       setError(null);
-      stopRenaming();
+      // The shell may have taken its time: the user may be typing elsewhere,
+      // or renaming something else, and keeps both.
+      setRenaming((r) => (r?.path === entry.path ? null : r));
+      if (document.activeElement === field) scroller.current?.focus();
       await refresh(before, renamed ?? undefined);
     } catch (e) {
       // The field stays open on what was typed, to be corrected.
@@ -236,7 +245,8 @@ function App() {
       const made = await invoke<string | null>("new_folder", { parent: listing.path });
       setError(null);
       await refresh(before, made ?? undefined);
-      if (made && before === latest.current)
+      // Only if the list still has the keyboard: the field would take it.
+      if (made && before === latest.current && document.activeElement === scroller.current)
         setRenaming({ path: made, text: made.slice(made.lastIndexOf("\\") + 1) });
     } catch (e) {
       setError(String(e));
@@ -355,7 +365,7 @@ function App() {
                   onDoubleClick={(e) => e.stopPropagation()}
                   onKeyDown={(e) => {
                     e.stopPropagation();
-                    if (e.key === "Enter") rename(entry);
+                    if (e.key === "Enter") rename(entry, e.currentTarget);
                     else if (e.key === "Escape") stopRenaming();
                   }}
                 />
