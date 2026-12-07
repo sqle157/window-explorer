@@ -294,7 +294,11 @@ async fn watch(
             let name = if ended { "folder-gone" } else { "folder-changed" };
             let _ = to.emit(name, &folder);
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            // The pane no longer shows the folder it watched before.
+            app.state::<Watching>().set(pane, None);
+            e.to_string()
+        })?;
         app.state::<Watching>().set(pane, Some((path, started)));
         Ok(())
     })
