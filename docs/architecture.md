@@ -621,13 +621,76 @@ Known limits:
 
 Review outcome: nothing blocking. Taken: while a folder that is gone is still being looked for, level by level, no error is shown (before, the first failure stayed on screen until a folder opened); a failed save is logged. Tests added for a second pane opened again after a restored one, and for a folder opened by hand while the fallback is still looking. These were not run again in the app.
 
+## Milestone 4: views, icons and thumbnails
+
+Done when: in the running app every entry shows the icon Windows gives it, a tab can be switched between details, a grid of large icons with thumbnails for pictures, and Miller columns, and the view each tab was in comes back after a restart.
+
+Out of scope: sorting by column and grouping, an icon-size slider, per-folder view memory (the view belongs to the tab), column widths that can be dragged, a preview pane (milestone 5), custom icons or icon themes, thumbnails made by this app (only what the Windows shell provides).
+
+Assumed, not asked:
+- The view belongs to the tab: it stays as the tab goes from folder to folder, and a new tab starts in the view of the tab it was opened from.
+- Keys: Ctrl+1 details, Ctrl+2 grid, Ctrl+3 columns, and three buttons beside the search box. Cheap to change.
+- Every file operation, selection rule and search of milestone 3 works the same in each view.
+- Icons and thumbnails come from the Windows shell, so they match Explorer, including its thumbnail cache.
+- Hidden and system entries are hidden by default once there is a view option for them (deferred since milestone 1); Ctrl+H shows them.
+
+### Decisions that are expensive to reverse
+
+1. **Pictures reach the UI through a URI scheme the core serves** (`icon://…` with the path and a size), not through a command that returns bytes. An `<img>` then asks only for what is on screen, the webview caches and cancels by itself, and nothing is held in the UI's memory as text. Trade-off: every view is written around image addresses, and the handler can show the UI a small picture of any file's content (a thumbnail), which no command could before. The UI is this app's own bundled page with no remote content, so that is accepted; it is the reason the scheme serves pictures at a few fixed sizes and nothing else.
+2. **The shell makes the pictures** (`IShellItemImageFactory`, one API for icons and thumbnails), in the core, never in the indexer. Trade-off: Explorer's icons and its thumbnail cache for free; the speed is the shell's, and slice 1 measures it.
+3. **The view is kept in the session file as an added, optional field** (`views`, one per tab, beside `tabs`); the version stays 1. A file without it loads as details; an older build ignores it. Trade-off: no version bump and no migration, at the price of two lists that must stay the same length (a mismatch falls back to details). A change to a persisted format, so it is its own slice.
+
+Everything else (the grid's cell size, the keys, how columns scroll) is decided inside its slice and cheap to change.
+
+### Slices
+
+| # | Slice | Depends on | Status |
+|---|---|---|---|
+| 1 | Shell icons in the details view | — | next |
+| 2 | Grid view | 1 | |
+| 3 | Thumbnails in the grid | 1, 2 | |
+| 4 | The view is kept in the session | 2 | |
+| 5 | Miller columns | 1 | |
+| 6 | Hidden and system entries | — | |
+
+Slice 1 comes first because it carries the unknown: how long the shell takes to hand over an icon, and whether a picture per row keeps a 100k-file folder scrolling as measured in assumption 8. It starts with that measurement. If a cold icon costs more than about 20 ms, or scrolling frames go over 16 ms, slices 1–3 are re-planned: icons by file type only, asked from the shell without touching the file, and thumbnails behind an explicit queue.
+
+**1. Shell icons in the details view** — each row's name is preceded by its icon: `<img>` → `icon` scheme → core → shell → picture bytes.
+- Given a folder with a text file, a folder and a program, when it is listed, then each row shows the icon Explorer shows for it, the program its own.
+- Given two files of the same type, when they are listed, then the shell is asked once for both.
+- Given search results are showing, then each hit has its icon.
+- Given a file that is removed before its icon is asked for, then its row shows the plain file icon and no error.
+- Given an address that is not an absolute path, or a size the scheme does not serve, when the scheme is asked, then it is refused.
+- Given a folder of 100,000 files, when it is scrolled, then frames stay within the budget of assumption 8 (measured, with the number written down).
+
+**2. Grid view** — Ctrl+2 or its button shows the tab's entries as a grid of large icons with names; Ctrl+1 goes back to details.
+- Given a tab in details, when Ctrl+2 is pressed, then the same entries show as a grid, the same ones selected, and the list has the keyboard.
+- Given the grid, when an arrow key is pressed, then the selection moves one cell that way, and Shift extends it; at a row's end, Right goes to the next row's first cell.
+- Given the grid, when an entry is double-clicked, renamed, deleted, copied or sent to the other pane, then it behaves as in details.
+- Given the tab opens another folder, then it is still a grid; another tab is unaffected.
+- Given a folder of 100,000 files in the grid, then only the cells in view are in the page.
+- Given a new tab opened from a grid tab, then it starts as a grid.
+
+**3. Thumbnails in the grid** — a picture, video or PDF shows its thumbnail in place of its icon, asked for only while its cell is in view.
+- Given a folder of photos in the grid, then each cell shows the photo, as Explorer's large icons do.
+- Given a file type with no thumbnail, then its cell keeps the type's icon.
+- Given a picture that cannot be read, then its cell keeps the icon and no error is shown.
+- Given a long folder of photos scrolled quickly, then the list stays responsive and cells scrolled past are not waited for.
+- Given a file changed on disk, when the folder lists again, then its thumbnail is the new one.
+
+**4–6, one line each until they are next:**
+- **4. The view is kept in the session** — decision 3: each tab's view saved beside its folder and restored at start; a session without views, or with a view this build does not know, opens in details.
+- **5. Miller columns** — Ctrl+3: the folder as a column, a selected folder opening as the next column to the right; Left and Right move between columns, the address shows the deepest folder, and file operations act on the column with the keyboard. Likely two `/implement`s: moving through columns, then operations and search in them.
+- **6. Hidden and system entries** — the listing says which entries are hidden or system; they are left out by default and Ctrl+H shows them, dimmed; the choice is kept with the session.
+
 ## Deferred
 
 | Deferred | What would resolve it |
 |---|---|
 | Streaming a folder listing in chunks | A real folder taking visibly long to appear; 100k files loads in ~0.3–0.7 s without it. |
 | File names that are not valid UTF-16 (unpaired surrogates) | They list with a replacement character and cannot be opened. Fix by passing paths as UTF-16 units when one is actually met. |
-| Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Belongs with view options in milestone 4. |
+| Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Milestone 4, slice 6. |
+| Sorting by column, grouping | Cut from milestone 4. The listing comes sorted by name, folders first; sorting is the first view option a daily driver will miss and gets its own slice after the six. |
 | Telling the user a drive is not followed (no change journal) | Needs a field in the pipe reply and a line in the UI. Worth it once someone is surprised by a stale drive; on this machine that is D:. |
 | Exact hard links during loading, double renames, reclaiming removed names | See slice 6's known limits; each has its fix named in a `ponytail:` comment in `indexer/src/index.rs`. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
