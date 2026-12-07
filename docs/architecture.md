@@ -301,8 +301,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 |---|---|---|---|
 | 1 | Delete to the Recycle Bin | — | done, see "Slice 1: delete" |
 | 2 | Rename in place, new folder | 1 | done, see "Slice 2: rename and new folder" |
-| 3 | Selecting several entries | 1 | next |
-| 4 | Copy, cut, paste | 1, 3 | |
+| 3 | Selecting several entries | 1 | done, see "Slice 3: selecting several entries" |
+| 4 | Copy, cut, paste | 1, 3 | next |
 | 5 | A folder changed from outside refreshes | — | |
 | 6 | Tabs | — | |
 | 7 | Two panes | 6 | |
@@ -395,6 +395,30 @@ Seen running (debug app, files made for the purpose in a scratch folder):
 Known limits:
 - A renamed search hit is patched in the list, not searched again: what is inside a renamed folder keeps its old path until the next search.
 - The check for a taken name and the rename are two steps; a file created in between is left to the shell's own conflict dialog.
+
+### Slice 3: selecting several entries (2026-12-07)
+
+Click selects one entry; Ctrl+click adds one or takes it out; Shift+click and Shift+Up/Down select from the last plainly clicked or Ctrl+clicked entry to the one reached; Ctrl+A selects the whole list; a plain arrow goes back to one. Delete sends every selected entry to the Recycle Bin in one `delete` call, which is one shell operation. It is a UI change: the `delete` command has taken a list since slice 1.
+
+Enter and F2 act on one entry, the one the keyboard is on, whatever else is selected (Explorer opens or renames all of them); F2 also reduces the selection to it. The selection is held as row numbers and goes back to one row whenever the rows change: another folder, new search results, the list after a delete or rename.
+
+Seen running (debug app, files made for the purpose in a scratch folder, real mouse clicks):
+
+| Check | Result |
+|---|---|
+| Click the first, Shift+click the third | three rows selected; no text selected in the page |
+| Ctrl+click the second | it leaves the selection, the other two stay |
+| Ctrl+A, then Delete, on five files | all five gone from the list and the disk and in the Recycle Bin; no shell window came up |
+| Delete on two files, one held open by another program | one "File In Use" window; closing it leaves the held file listed and selected, the other is in the Recycle Bin, no error |
+| Two of three search hits selected, Delete | both gone from disk and from the results, the third selected, the search text stays |
+
+| Not seen | Why |
+|---|---|
+| One confirmation covering several entries | This machine shows none for the Recycle Bin. |
+
+Known limits:
+- After a delete or rename the selection is one row, not what was left of the old selection.
+- No way to move the keyboard without changing the selection (Ctrl+arrows, Ctrl+Space), and no rectangle selection with the mouse.
 
 ## Deferred
 
