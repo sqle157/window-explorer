@@ -527,7 +527,8 @@ Seen running (debug app, a scratch folder of 500 files and another of one, keys 
 
 Known limits:
 - Tabs cannot be reordered, and there is no way to reopen a closed one.
-- A closed tab is gone at once, even with a file operation of its own still running; the operation finishes, unseen.
+- A closed tab is gone at once, even with a file operation of its own still running; the operation finishes, unseen. A folder walk still searching for it is stopped.
+- "One file operation at a time" holds per tab, not for the window: a paste can run in one tab while another deletes, as two Explorer windows would. Deleting the same entry from two tabs at once leaves the second to the shell, which says the file is not there.
 - A hidden tab does not notice its folder being removed until it comes to the front, and then opens the parent.
 - Each tab's rows stay in memory while it is hidden (the 25 or so in view, and its whole listing).
 - Quick switching makes the slice 5 limit "two watch requests finishing out of order" a little more likely; the next switch or F5 puts it right. Not seen.
