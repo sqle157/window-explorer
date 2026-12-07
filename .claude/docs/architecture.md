@@ -23,13 +23,14 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | `src-tauri/src/indexer.rs` | `start()` launches the indexer elevated (UAC prompt) and remembers its process. Client of the pipe: `ask(query, limit)`, only if that process serves it, turning each hit into an `Entry`. Any failure means "no indexer". |
 | `src-tauri/build.rs` | `tauri_build::build()`. |
 | `src/main.tsx` | Mounts React into `index.html`. |
-| `src/App.tsx`, `src/App.css` | The whole UI: address bar, Back/Up, search box, file table, keyboard handling. `src/App.test.tsx` covers it against a mocked IPC. |
+| `src/App.tsx`, `src/App.css` | The whole UI. `App`: the row of tabs, which one is in front, the tab keys. `Tab`: one folder's address bar, Back/Up, search box, file table and keyboard handling, with its own state; every tab stays mounted, the ones not in front hidden. `src/App.test.tsx` covers it against a mocked IPC. |
 | `vite.config.ts` | Vite dev server on port 1420 for Tauri. |
 
 ## Key flows <!-- trust: generated -->
 - Startup: `main.rs` → `explorer_lib::run()` → Tauri window "Explorer" → WebView2 loads `index.html` → `main.tsx` → `App`. In parallel: `indexer::start` → UAC prompt → `indexer serve <app pid>` loads every fixed drive (4–5 s) and serves the pipe; it exits when the app does.
 - Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
-- Search: typing in the search box → 150 ms pause → `search` command → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
+- Tabs: Ctrl+T (on the front tab's folder), Ctrl+W, Ctrl+Tab, taken on the window in `App`. Only the tab in front is watched and takes `folder-changed` and F5; a tab coming to the front lists its folder again and calls `watch`.
+- Search: typing in the search box → 150 ms pause → `search` command with the tab's number (a new search stops only that tab's earlier walk) → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
 - Keeping current: per drive, `Journal::open` (before the file table is read) → `journal::follow` polls the volume's change journal (volume opened per poll, 0.3 s pause when idle) → `Index::apply` under that drive's write lock; queries take read locks. A drive without a journal stays a startup snapshot.
 - Selection: click, Ctrl+click, Shift+click, Shift+arrows, Ctrl+A in `App.select`; held as row numbers, back to one row when another folder or new results replace the rows; it follows its entries when the open folder is listed again. Enter and F2 act on the row the keyboard is on.
 - Delete: Delete key on the selected entries, all in one call → `delete` command → `fileops::deletable`, then `fileops::recycle` (the shell asks and reports in its own dialogs) → `true` lists the folder again or drops the search hit; `false` (cancelled) changes nothing.

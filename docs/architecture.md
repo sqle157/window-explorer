@@ -74,7 +74,7 @@ Why not elevate the whole app: Windows blocks drag-and-drop between elevated and
 | Tauri 2 | Rust for filesystem and NTFS work, WebView2 for UI; chosen over pure-Rust GPU UI to avoid hand-building every widget. |
 | React + TypeScript + Vite | The UI libraries below are React-only and cover the hardest widgets here. |
 | Virtuoso | Virtualised details and grid lists. |
-| zustand | Tab, pane and selection state shared across views. |
+| zustand | Planned for tab, pane and selection state; not added. Each tab is a component that keeps its own state (milestone 3, slice 6). To be looked at again if panes need to share state. |
 | base-ui | Accessible menus, dialogs, popovers. |
 | cmdk | Launcher palette (milestone 6). |
 | shiki | Syntax highlighting in text preview (milestone 5). |
@@ -304,8 +304,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 | 3 | Selecting several entries | 1 | done, see "Slice 3: selecting several entries" |
 | 4 | Copy, cut, paste | 1, 3 | done, see "Slice 4: copy, cut, paste" |
 | 5 | A folder changed from outside refreshes | — | done, see "Slice 5: following outside changes" |
-| 6 | Tabs | — | next |
-| 7 | Two panes | 6 | |
+| 6 | Tabs | — | done, see "Slice 6: tabs" |
+| 7 | Two panes | 6 | next |
 | 8 | Session restore, one app instance | 6, 7 | |
 
 Slice 1 comes first because it carries the one unknown: driving `IFileOperation` (COM, its own thread, its own dialogs) from a Tauri command. If that cannot be made to work, or its dialogs cannot be parented to the app's window, slices 2 and 4 are re-planned around another API before anything is built on it.
@@ -494,6 +494,44 @@ Known limits:
 - Two folders opened within a moment of each other could leave the older one watched; opening a folder or F5 puts it right. Not seen.
 - An outside rename of the selected entry leaves the keyboard on its old row, not on the renamed entry.
 
+### Slice 6: tabs (2026-12-07)
+
+A row of tabs above the address bar, each named for its folder (a drive shows its path), each with a close button, and a + at the end. Ctrl+T opens a tab on the folder of the tab in front and moves to it; Ctrl+W closes the tab in front; Ctrl+Tab and Ctrl+Shift+Tab go to the next and the previous tab, round at the ends. A new tab goes at the end; closing the tab in front brings the one after it forward, or the one before; closing the last tab leaves a fresh one on the home folder. The tab keys are taken on the window before anything else sees them, so they work from the text fields.
+
+What was the whole screen is now one `Tab` component, and every tab stays in the page: the ones not in front are hidden but still laid out, stacked under the one in front. A tab's folder, Back history, selection, scroll position and search therefore keep themselves, with nothing moved into a store. zustand, named in the first design for this, was not added. `App` above them knows only the list of tabs, which is in front, and each tab's folder (for its name, and for session restore later).
+
+Only the tab in front is live: the core's one watch is on its folder, and it alone answers F5 and change reports. A tab that comes to the front lists its folder again, so what changed meanwhile shows with the selection following its entries, and asks for the watch.
+
+The core's `search` now takes the tab's number and a new search stops only that tab's earlier folder walk. Before, any search stopped the walk before it, and the stopped one answered "no results", which would have shown in the tab left behind. This matters only when the indexer is not running.
+
+Back now drops its entry only once the folder has opened, so one that fails can be tried again (deferred since milestone 1).
+
+Seen running (debug app, a scratch folder of 500 files and another of one, keys and clicks sent to the page):
+
+| Check | Result |
+|---|---|
+| Ctrl+T | a second tab on the same folder, in front; the list has the keyboard and an arrow moves the selection |
+| Another folder opened in tab 2; Ctrl+Tab, Ctrl+Shift+Tab | each tab shows its own folder, address and name; the list has the keyboard after each switch |
+| Scrolled to 6000 px with two rows selected, away and back | the same scroll position and the same two rows |
+| A file made in the front tab's folder | listed 343 ms later |
+| A file made in a hidden tab's folder | there when that tab comes to the front; one made after that shows by itself 346 ms later, so the watch moved with the tab |
+| Ctrl+T while the address field has the keyboard | a third tab |
+| Ctrl+W three times from three tabs | two tabs, then one, then one fresh tab on the home folder; the window stays open |
+
+| Not seen | Why |
+|---|---|
+| The keys from a real keyboard | They were sent through the debugger. WebView2 could keep a key for itself before the page sees it; none of these did when sent this way. |
+| A search kept through a tab switch, in the running app | Covered by a test only. |
+| Two searches walking folders in two tabs at once | The indexer was running, so nothing walks. A core test covers the counters. |
+| Many tabs (the strip scrolls sideways) | Three at most were open. |
+
+Known limits:
+- Tabs cannot be reordered, and there is no way to reopen a closed one.
+- A closed tab is gone at once, even with a file operation of its own still running; the operation finishes, unseen.
+- A hidden tab does not notice its folder being removed until it comes to the front, and then opens the parent.
+- Each tab's rows stay in memory while it is hidden (the 25 or so in view, and its whole listing).
+- Quick switching makes the slice 5 limit "two watch requests finishing out of order" a little more likely; the next switch or F5 puts it right. Not seen.
+
 ## Deferred
 
 | Deferred | What would resolve it |
@@ -501,7 +539,6 @@ Known limits:
 | Streaming a folder listing in chunks | A real folder taking visibly long to appear; 100k files loads in ~0.3–0.7 s without it. |
 | File names that are not valid UTF-16 (unpaired surrogates) | They list with a replacement character and cannot be opened. Fix by passing paths as UTF-16 units when one is actually met. |
 | Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Belongs with view options in milestone 4. |
-| Back keeps its entry when the previous folder fails to load | Today the entry is dropped before the load. Fixed in milestone 3, slice 6 (tabs). |
 | Telling the user a drive is not followed (no change journal) | Needs a field in the pipe reply and a line in the UI. Worth it once someone is surprised by a stale drive; on this machine that is D:. |
 | Exact hard links during loading, double renames, reclaiming removed names | See slice 6's known limits; each has its fix named in a `ponytail:` comment in `indexer/src/index.rs`. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
