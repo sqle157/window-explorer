@@ -454,7 +454,7 @@ Known limits:
 
 ### Slice 5: following outside changes (2026-12-07)
 
-The core watches the one folder on screen (`watch.rs`): a Win32 change notification on the folder itself, not what is under it, for names, sizes and write times. It says only that something changed; 300 ms later, so that a burst is one report, the core sends the event `folder-changed` with the folder's path, and the UI lists the folder again if it is still the open one. A second notification on the parent catches the folder itself being renamed or moved, which nothing inside it shows. The UI names the folder to watch each time it changes (`watch`, only a folder `list_dir` answered for recently, as for `paste`); the watch before it ends.
+The core watches the one folder on screen (`watch.rs`): a Win32 change notification on the folder itself, not what is under it, for names, sizes and write times. It says only that something changed; 300 ms later, so that a burst is one report, the core sends the event `folder-changed` with the folder's path, and the UI lists the folder again if it is still the open one. A second notification on the parent catches the folder itself being renamed or moved, which nothing inside it shows. A folder that is removed or renamed ends its watch, and the event is then `folder-gone`: if the folder still lists (removed and made again), the UI asks for a new watch. The UI names the folder to watch each time it changes (`watch`, only a folder `list_dir` answered for recently, as for `paste`); the watch before it ends.
 
 F5 lists the open folder again, from anywhere in the window, and no longer reloads the page as the webview would. When the open folder no longer lists (removed, renamed, moved), its parent is opened, without an entry in Back.
 
@@ -475,6 +475,7 @@ Seen running (debug app, a scratch folder, files made, renamed and removed by an
 | F5 | one listing; the page was not loaded again |
 | The open folder removed from outside | the removal went through at once; the view was in the parent 342 ms later, no error |
 | The open folder renamed from outside | the rename went through; the view was in the parent 46 ms later, no error |
+| The open folder removed and made again at once, as a build does to its output folder | the view stays in it, now empty; a file made in it afterwards shows 323 ms later |
 | `watch` on a folder never listed | refused: "Not a folder that is open here" |
 
 | Not seen | Why |
@@ -482,6 +483,8 @@ Seen running (debug app, a scratch folder, files made, renamed and removed by an
 | A network share or a removable drive | None at hand. A share that sends no notifications does not update by itself; F5 still lists it. |
 | A folder with tens of thousands of entries under steady change | Each report lists the whole folder again (330–680 ms for 100k entries, assumption 8). |
 | The open folder sent to the Recycle Bin from Explorer | Removed and renamed from a script instead; the Recycle Bin is a move, which the rename check covers. |
+
+Found by running it, not by the tests: a change report that arrived while another folder was opening drew the old folder's rows under the new address. Opening a folder now records it as the open one at once, and a test holds that.
 
 Known limits:
 - A change inside a sub-folder may list the open folder once more, when it changes the sub-folder's own date.
