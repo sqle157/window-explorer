@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import { VirtuosoMockContext } from "react-virtuoso";
 import App from "./App";
 
@@ -56,6 +57,10 @@ let pasting: boolean | { fails: string };
 let pastedInto: string[];
 // Set to make `copy` fail with this text.
 let copyFails: string | null;
+// Folders the core was asked to watch, in order.
+let watched: string[];
+// Files another program made; `list_dir` shows them first in their folder.
+let outside: string[];
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -72,7 +77,14 @@ beforeEach(() => {
   pasting = true;
   pastedInto = [];
   copyFails = null;
-  mockIPC(async (cmd, args) => {
+  watched = [];
+  outside = [];
+  mockIPC(
+    async (cmd, args) => {
+    if (cmd === "watch") {
+      watched.push((args as { path: string }).path);
+      return;
+    }
     if (cmd === "copy") {
       const { paths, cut } = args as { paths: string[]; cut: boolean };
       calls.push([cmd, [paths, cut]]);
@@ -122,19 +134,24 @@ beforeEach(() => {
     if (cmd !== "list_dir") return;
     await slow[path ?? HOME];
     const listing = disk[path ?? HOME] as { entries: { path: string }[] } | undefined;
-    if (!listing) throw "The system cannot find the path specified.";
+    if (!listing || gone.includes(path ?? HOME)) throw "The system cannot find the path specified.";
     const shown = listing.entries
       .filter((e) => !gone.includes(e.path))
       .map((e) => (renamed[e.path] ? { ...e, path: renamed[e.path], name: baseName(renamed[e.path]) } : e));
     const fresh = made.filter((m) => parentOf(m) === (path ?? HOME)).map((m) => dir(baseName(m), m));
     const here = path ?? HOME;
     const arrived = pastedInto.includes(here) ? [file("pasted.txt", `${here}\\pasted.txt`)] : [];
-    return { ...listing, entries: [...fresh, ...shown, ...arrived] };
-  });
+    const others = outside.filter((o) => parentOf(o) === here).map((o) => file(baseName(o), o));
+    return { ...listing, entries: [...others, ...fresh, ...shown, ...arrived] };
+    },
+    { shouldMockEvents: true },
+  );
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // Leaving stops listening for events, a moment later: the mocks stay until then.
+  await new Promise((r) => setTimeout(r));
   clearMocks();
 });
 
@@ -953,7 +970,7 @@ test("F2 with several selected renames the entry the keyboard is on", async () =
   expect(picked()).toEqual(["tri-b.txt"]);
 });
 
-test("a cancelled delete of several removes nothing and leaves one row selected", async () => {
+test("a cancelled delete of several removes nothing and keeps them selected", async () => {
   deleting = false;
   const user = start();
   await user.click(await screen.findByText("Docs"));
@@ -962,8 +979,8 @@ test("a cancelled delete of several removes nothing and leaves one row selected"
   await user.keyboard("{Delete}");
 
   await waitFor(() => expect(calls.filter(([cmd]) => cmd === "list_dir").length).toBe(2));
-  // The list was read again: row numbers from before are not trusted.
-  await waitFor(() => expect(picked()).toEqual(["notes.txt"]));
+  // The list was read again: the selection is still on the same entries.
+  expect(picked()).toEqual(["Docs", "notes.txt"]);
   expect(screen.getByText("Docs")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -1129,4 +1146,118 @@ test("Ctrl+C, Ctrl+X and Ctrl+V in the search box are left to the text field", a
   await new Promise((r) => setTimeout(r, 50));
 
   expect(calls).toEqual([["list_dir", null]]);
+});
+
+const listings = () => calls.filter(([cmd]) => cmd === "list_dir").length;
+
+test("the open folder is listed again when the core says it changed", async () => {
+  start();
+  await screen.findByText("Docs");
+  outside.push(`${HOME}\\arrived.txt`);
+
+  await emit("folder-changed", HOME);
+
+  expect(await screen.findByText("arrived.txt")).toBeTruthy();
+});
+
+test("a change in another folder is ignored", async () => {
+  start();
+  await screen.findByText("Docs");
+
+  await emit("folder-changed", "C:\\Users");
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(listings()).toBe(1);
+});
+
+test("the core is told which folder is on screen", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  expect(watched).toEqual([HOME]);
+
+  await user.dblClick(screen.getByText("Docs"));
+
+  await waitFor(() => expect(watched).toEqual([HOME, `${HOME}\\Docs`]));
+});
+
+test("the selection follows the entries through an update", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "notes.txt");
+  outside.push(`${HOME}\\arrived.txt`);
+
+  await emit("folder-changed", HOME);
+  await screen.findByText("arrived.txt");
+
+  expect(picked()).toEqual(["Docs", "notes.txt"]);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\notes.txt`]));
+});
+
+test("a selected entry that was removed drops out of the selection", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  await clickWith(user, "Control", "notes.txt");
+  gone.push(`${HOME}\\notes.txt`);
+
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+  expect(picked()).toEqual(["Docs"]);
+});
+
+test("a name being typed survives an update", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  await user.keyboard("draft");
+  outside.push(`${HOME}\\arrived.txt`);
+
+  await emit("folder-changed", HOME);
+  await screen.findByText("arrived.txt");
+
+  expect(field().value).toBe("draft.txt");
+  expect(document.activeElement).toBe(field());
+});
+
+test("F5 lists the folder again", async () => {
+  start();
+  await screen.findByText("Docs");
+  outside.push(`${HOME}\\arrived.txt`);
+
+  // False: the key was taken, so the page is not loaded again.
+  expect(fireEvent.keyDown(window, { key: "F5" })).toBe(false);
+
+  expect(await screen.findByText("arrived.txt")).toBeTruthy();
+  expect(calls.filter(([cmd]) => cmd === "list_dir")).toEqual([
+    ["list_dir", null],
+    ["list_dir", HOME],
+  ]);
+});
+
+test("the open folder disappearing opens its parent", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  gone.push(`${HOME}\\Docs`);
+
+  await emit("folder-changed", `${HOME}\\Docs`);
+
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("an update while search results are showing leaves the results alone", async () => {
+  const user = await three();
+  await user.click(screen.getByText("tri-b.txt"));
+  outside.push(`${HOME}\\arrived.txt`);
+
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(listings()).toBe(2));
+
+  expect(picked()).toEqual(["tri-b.txt"]);
+  expect(screen.queryByText("arrived.txt")).toBeNull();
+  await user.clear(screen.getByLabelText("Search"));
+  expect(await screen.findByText("arrived.txt")).toBeTruthy();
 });

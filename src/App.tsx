@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { TableVirtuoso, type TableComponents, type TableVirtuosoHandle } from "react-virtuoso";
 import "./App.css";
 
@@ -54,7 +55,7 @@ function App() {
   // rows, and the row a Shift selection starts from.
   const [picked, setPicked] = useState<{ anchor: number; rows: ReadonlySet<number> } | null>(null);
   const rows = picked?.rows ?? new Set([selected]);
-  /// Selects one row alone. Used wherever the rows themselves change, too:
+  /// Selects one row alone. Used wherever other rows replace the ones shown:
   /// row numbers from before would name other entries.
   function setSelected(row: number | ((row: number) => number)) {
     setCursor(row);
@@ -72,6 +73,12 @@ function App() {
   const [renaming, setRenaming] = useState<{ path: string; text: string } | null>(null);
   // A delete, rename or new folder is running: one at a time.
   const working = useRef(false);
+  // The state as last drawn, for code that resumes after waiting.
+  const view = useRef({ listing, selected, picked });
+  view.current = { listing, selected, picked };
+  // Readings of the open folder asked for, and the latest one shown.
+  const asked = useRef(0);
+  const shownReading = useRef(0);
   const table = useRef<TableVirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
 
@@ -147,9 +154,9 @@ function App() {
   const showing = useRef(results);
   showing.current = results;
   const entries = results?.hits ?? listing?.entries ?? [];
-  // A list that got shorter under the selection (a delete) keeps a row selected.
+  // A list that got shorter under the keyboard's row (a delete) keeps a row.
   useEffect(() => {
-    setSelected((s) => Math.max(0, Math.min(s, entries.length - 1)));
+    setCursor((s) => Math.max(0, Math.min(s, entries.length - 1)));
   }, [entries.length]);
   const notes = [
     // Without the indexer the core walks the current folder instead of asking it.
@@ -195,30 +202,80 @@ function App() {
     working.current = false;
   }
 
-  /// Lists the open folder again after a file operation started when `latest`
-  /// was `before`, and selects the row for `path` if one is given. Never throws.
+  /// Lists the open folder again, for something that began when `latest` was
+  /// `before`, and selects the row for `path` if one is given. Otherwise the
+  /// selection follows its entries to their new rows. Never throws.
   async function refresh(before: number, path?: string) {
+    const open = view.current.listing;
     // Another folder was asked for since: it is listed already, or about to be.
-    if (before !== latest.current || !listing) return;
+    if (before !== latest.current || !open) return;
+    const reading = ++asked.current;
     try {
-      const next = await invoke<Listing>("list_dir", { path: listing.path });
-      if (before !== latest.current) return;
-      // Only over the folder it is a fresh copy of. `latest` is left alone,
-      // so a folder still loading from before the operation arrives as asked.
-      setListing((l) => (l?.path === next.path ? next : l));
-      // The folder's rows are new: a selection of several, held as row
-      // numbers, could now name other entries. The keyboard's row stays.
-      if (!showing.current) setPicked(null);
-      // In results the row keeps its place; in a folder sorting may move it.
-      const index = showing.current ? -1 : next.entries.findIndex((e) => e.path === path);
-      if (index >= 0) {
-        setSelected(index);
-        table.current?.scrollIntoView({ index });
+      const next = await invoke<Listing>("list_dir", { path: open.path });
+      const now = view.current;
+      // Only over the folder it is a fresh copy of, and never over a later
+      // reading of it. `latest` is left alone, so a folder still loading from
+      // before arrives as asked.
+      if (before !== latest.current || now.listing?.path !== next.path) return;
+      if (reading < shownReading.current) return;
+      shownReading.current = reading;
+      setListing(next);
+      // Results keep their rows; the folder under them is only kept current.
+      if (showing.current) return;
+      const wanted = next.entries.findIndex((e) => e.path === path);
+      if (wanted >= 0) {
+        setSelected(wanted);
+        table.current?.scrollIntoView({ index: wanted });
+        return;
+      }
+      const old = now.listing.entries;
+      const rowOf = (row: number) => next.entries.findIndex((e) => e.path === old[row]?.path);
+      // An entry that is gone leaves the keyboard on the row it had.
+      const cursor = rowOf(now.selected);
+      const kept = cursor >= 0 ? cursor : Math.max(0, Math.min(now.selected, next.entries.length - 1));
+      setCursor(kept);
+      if (now.picked) {
+        const rows = new Set([...now.picked.rows].map(rowOf).filter((row) => row >= 0));
+        const anchor = rowOf(now.picked.anchor);
+        // All of them gone: back to the keyboard's row alone.
+        setPicked(
+          rows.size === 0 && now.picked.rows.size > 0 ? null : { anchor: anchor >= 0 ? anchor : kept, rows },
+        );
       }
     } catch (e) {
-      if (before === latest.current) setError(String(e));
+      if (before !== latest.current) return;
+      // The open folder no longer lists: removed or renamed. Its parent takes
+      // its place, without a way Back to what is not there.
+      if (open.parent) go(open.parent, false);
+      else setError(String(e));
     }
   }
+
+  // The core watches the folder on screen. One it cannot watch (some network
+  // shares) is still listed again by F5.
+  useEffect(() => {
+    if (folder) invoke("watch", { path: folder }).catch(() => {});
+  }, [folder]);
+
+  const reload = useRef(() => {});
+  reload.current = () => void refresh(latest.current);
+  useEffect(() => {
+    const listening = listen<string>("folder-changed", (event) => {
+      if (event.payload === view.current.listing?.path) reload.current();
+    });
+    // On the window: wherever the keyboard is, and so that the webview does
+    // not load the whole page again.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F5") return;
+      e.preventDefault();
+      reload.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      listening.then((stop) => stop());
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
 
   function stopRenaming() {
     setRenaming(null);
