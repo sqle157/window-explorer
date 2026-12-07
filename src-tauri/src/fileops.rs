@@ -84,11 +84,20 @@ pub fn named(name: &str) -> Result<&str, String> {
 /// Whether `name`, up to its first dot, is one Windows reserves (`NUL`,
 /// `COM1`): such a path names the device, not a file.
 fn device(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
-    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let port = |prefix: &str| {
+        let mut rest = stem.strip_prefix(prefix).unwrap_or("").chars();
+        matches!(
+            (rest.next(), rest.next()),
+            (Some('1'..='9' | '¹' | '²' | '³'), None)
+        )
+    };
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || port("COM")
+        || port("LPT")
 }
 
 /// Gives the file or folder at `path` the name `name`, in the same folder,
@@ -342,6 +351,11 @@ mod tests {
             "lpt9",
             "NUL.txt",
             "con.tar.gz",
+            "NUL .txt",
+            "conin$",
+            "CONOUT$",
+            "COM¹",
+            "lpt³",
         ] {
             assert!(named(bad).is_err(), "{bad:?}");
         }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { VirtuosoMockContext } from "react-virtuoso";
@@ -769,6 +769,24 @@ test("a new folder that arrives after the list was left is not put into rename",
 
   expect(screen.queryByLabelText("New name")).toBeNull();
   expect(document.activeElement).toBe(screen.getByLabelText("Address"));
+});
+
+test("a rename whose field closed with nothing else focused gives the list the keyboard", async () => {
+  let finish = () => {};
+  slow.rename = new Promise((resolve) => (finish = resolve));
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F2}");
+  await user.clear(field());
+  await user.keyboard("todo.txt{Enter}");
+
+  // A shell dialog takes the window's focus: the field goes, nothing gets it.
+  fireEvent.blur(field());
+  finish();
+  await screen.findByText("todo.txt");
+
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\todo.txt`]));
 });
 
 test("search results arriving end a rename begun in the folder", async () => {

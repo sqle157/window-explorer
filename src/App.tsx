@@ -227,7 +227,10 @@ function App() {
       // The shell may have taken its time: the user may be typing elsewhere,
       // or renaming something else, and keeps both.
       setRenaming((r) => (r?.path === entry.path ? null : r));
-      if (document.activeElement === field) scroller.current?.focus();
+      // A shell dialog takes the window's focus, which closes the field and
+      // leaves the keyboard with nothing: then, too, the list takes it.
+      const where = document.activeElement;
+      if (where === field || where === document.body || !where) scroller.current?.focus();
       await refresh(before, renamed ?? undefined);
     } catch (e) {
       // The field stays open on what was typed, to be corrected.
