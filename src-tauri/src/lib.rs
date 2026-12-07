@@ -5,7 +5,7 @@ pub mod listing;
 pub mod search;
 pub mod watch;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU64;
@@ -53,18 +53,30 @@ impl Listed {
     }
 }
 
-/// Counts searches, so a walk can tell when a newer one has replaced it.
+/// Counts each tab's searches, so a walk can tell when a newer one from the
+/// same tab has replaced it. Another tab's search leaves it running: it is
+/// still wanted there.
+// ponytail: a closed tab's counter stays, eight bytes each.
 #[derive(Default)]
-struct Searches(Arc<AtomicU64>);
+struct Searches(Mutex<HashMap<u32, Arc<AtomicU64>>>);
 
-/// Names under `path` matching `query`; see `search::search` for the rules.
+impl Searches {
+    fn of(&self, tab: u32) -> Arc<AtomicU64> {
+        let mut tabs = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        tabs.entry(tab).or_default().clone()
+    }
+}
+
+/// Names under `path` matching `query`, for the tab numbered `tab`; see
+/// `search::search` for the rules.
 #[tauri::command]
 async fn search(
     searches: tauri::State<'_, Searches>,
+    tab: u32,
     path: String,
     query: String,
 ) -> Result<search::Found, String> {
-    let superseded = search::turn(searches.0.clone());
+    let superseded = search::turn(searches.of(tab));
     tauri::async_runtime::spawn_blocking(move || {
         // The indexer covers whole drives in milliseconds. Without it, or if
         // it fails in any way, walk the folder the user is in.
@@ -276,6 +288,20 @@ mod tests {
         assert!(!listed.holds(r"C:\old"));
         assert!(listed.holds(r"C:\new0"));
         assert!(listed.holds(&format!(r"C:\new{}", Listed::KEPT - 1)));
+    }
+
+    #[test]
+    fn a_search_supersedes_only_its_own_tabs_earlier_search() {
+        let searches = Searches::default();
+        let first = search::turn(searches.of(1));
+        let other = search::turn(searches.of(2));
+        assert!(!first());
+
+        let again = search::turn(searches.of(1));
+
+        assert!(first());
+        assert!(!other());
+        assert!(!again());
     }
 
     #[test]
