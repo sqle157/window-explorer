@@ -6,6 +6,7 @@
 | Build | pnpm + Vite `^8.0.16` (UI); Cargo (core); `pnpm tauri` ties them | `package.json`, `src-tauri/Cargo.toml` |
 | Language | TypeScript `~6.0.3`; Rust edition 2024 | `package.json`, `tsconfig.json`, `src-tauri/Cargo.toml` |
 | Framework | Tauri `2` (desktop shell); React `^19.1.0` | `src-tauri/Cargo.toml`, `package.json` |
+| Plugins | `tauri-plugin-opener` `2`, `tauri-plugin-single-instance` `2` | `src-tauri/Cargo.toml` |
 | Database | none detected | — |
 | Migrations | none detected | — |
 | Messaging | none detected | — |

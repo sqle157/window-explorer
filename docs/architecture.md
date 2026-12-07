@@ -306,7 +306,7 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 | 5 | A folder changed from outside refreshes | — | done, see "Slice 5: following outside changes" |
 | 6 | Tabs | — | done, see "Slice 6: tabs" |
 | 7 | Two panes | 6 | done, see "Slice 7: two panes" |
-| 8 | Session restore, one app instance | 6, 7 | next |
+| 8 | Session restore, one app instance | 6, 7 | done, see "Slice 8: session restore, one app instance" |
 
 Slice 1 comes first because it carries the one unknown: driving `IFileOperation` (COM, its own thread, its own dialogs) from a Tauri command. If that cannot be made to work, or its dialogs cannot be parented to the app's window, slices 2 and 4 are re-planned around another API before anything is built on it.
 
@@ -572,6 +572,49 @@ Known limits:
 - Ctrl+Shift+C and Ctrl+Shift+X work from the file list only, and do nothing with one pane or before the other pane has listed a folder.
 - A move of search hits trims them from the results; what was inside a moved folder stays listed until the next search (as for a delete).
 
+### Slice 8: session restore, one app instance (2026-12-07)
+
+The tabs and panes are saved as they change and come back at the next start: the same tabs in the same order, in one pane or two, the same tab in front in each, the same pane active. Selection, scroll position, search text and Back history are not kept. Starting the app while it runs opens no second window: the running one comes forward.
+
+The session file is `session.json` in the app's config folder (`%APPDATA%\dev.local.explorer\`), read and written only by the core (`src-tauri/src/session.rs`, commands `session_load` and `session_save`):
+
+```json
+{ "version": 1, "split": true, "active": 1,
+  "panes": [ { "tabs": ["C:\\Users", null], "front": 1 }, { "tabs": ["D:\\Work"], "front": 0 } ] }
+```
+
+A tab with `null` opens the home folder. A file that is missing, unreadable, not of this shape, or of another version gives no session, and loading never changes it. It is written whole, beside itself and then renamed over, so a crash partway leaves the one before. The UI cannot name the file and what it sends is typed, so `session_save` can put nothing but a session there; the folders in it are opened through `list_dir` like a typed address, so the file gives no new reach.
+
+In the UI, `App` asks for the session before it shows a pane, puts right what makes no sense in it (a front tab that is not there, a pane with no tabs, two panes not marked split), and starts from it. Each `Pane` reports its tabs' folders and which is in front; `App` saves when that, the split or the active pane changes, one save after the other. Nothing happens at exit, so a crash loses at most the last change. A tab still opening its folder is saved as the folder it is opening.
+
+A tab's first folder that does not open (deleted, renamed, a drive not there) falls back to the folder above it, and so on up, then to the home folder. Each try is an ordinary listing off the main thread, per tab, so one dead share does not hold up the start or the other tabs.
+
+One instance is `tauri-plugin-single-instance`, registered first: a second copy hands over and exits before it opens a window, asks for the indexer or reads the session, and the first un-minimises and focuses its window. It was chosen over our own mutex for one edge: Windows lets only the process just started bring a window forward, and the plugin has the second copy pass that right on.
+
+Seen running (debug app, scratch folders, keys sent to the page, the app ended by killing its process):
+
+| Check | Result |
+|---|---|
+| Two tabs on the left (A, B in front), split, C on the right, keyboard on the right; app killed | `session.json` names the three folders, `front` 1 and 0, `split` true, `active` 1 |
+| Started again | the same tabs, front tabs and folders; the right pane active with the keyboard in its list |
+| Folder B deleted while the app was closed, started again | that tab shows the folder above B, no error; the session is saved with it |
+| The app minimised, then started a second time | the second process exits by itself; one copy running; the window is restored and in front; no new indexer process and no elevation prompt |
+| Started again after that | the session is as it was |
+| `session.json` replaced by text that is not a session, started | one tab on the home folder |
+
+| Not seen | Why |
+|---|---|
+| A damaged file left as it is until something changes | It is not changed by loading (a core test), but the start itself is a change: the file was replaced by the new one-tab session as soon as the home folder listed. |
+| A saved folder on a network share or removable drive that is gone at start | None at hand. Each folder above it is tried in turn, and each try can take as long as the share takes to fail. |
+| The app closed by its close button | It was killed instead, which is the harder case for a file saved on change. |
+
+Known limits:
+- A session saved by a newer build is not read by this one, and is overwritten at the first change here.
+- A network path that is gone is tried at each level up to the server before the home folder opens.
+- The session is saved on every tab, folder and pane change, with no pause in between; the file is a few hundred bytes.
+- A second start only brings the window forward; a folder given on its command line is not opened.
+- Window size and position are not kept.
+
 ## Deferred
 
 | Deferred | What would resolve it |
@@ -584,7 +627,7 @@ Known limits:
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
 | UAC elevating with a different admin account | The pipe then belongs to that account and the app cannot connect; search falls back to the folder walk. Pass the app user's identity to the indexer if the machine is ever set up that way. |
 | Indexer installed where only admins can write (`Program Files`) | Needed before the app is trusted with daily use outside this repo: today a replaced `indexer.exe` would be elevated by the next accepted prompt. Comes with the installer. |
-| One app instance; restarting a dead indexer | One instance comes with milestone 3, slice 8; a restart needs a button, since it means a new prompt. |
+| Restarting a dead indexer | Needs a button, since it means a new prompt. One app instance is done (milestone 3, slice 8). |
 | Drag-and-drop, permanent delete, in-app undo, context menus | Cut from milestone 3. Drag-and-drop is the first one a daily driver will miss; it gets its own slice after the eight. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
 | Archive library choice | Milestone 6; decided against the formats actually needed. |
