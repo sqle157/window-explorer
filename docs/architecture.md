@@ -80,7 +80,7 @@ Why not elevate the whole app: Windows blocks drag-and-drop between elevated and
 | shiki | Syntax highlighting in text preview (milestone 5). |
 | Plain CSS | One stylesheet with custom properties is enough for one app. |
 | `windows` crate | `IFileOperation`, shell icons and thumbnails, USN ioctls, named pipes: native APIs before dependencies. |
-| `notify` crate | Folder watching over `ReadDirectoryChangesW`. |
+| Win32 change notifications (`windows-sys`) | Folder watching. The `notify` crate was planned; `FindFirstChangeNotificationW` does what the open folder needs in one small module, without a dependency. |
 | pnpm, `cargo test`, vitest | Defaults; vitest is added when the UI gains logic worth testing. |
 
 Two Rust crates: `src-tauri` (the app's core) and `indexer` (the elevated search helper). They are deliberately not one workspace: the indexer must not link Tauri, and a shared workspace would move the core's build folder. The indexer uses `windows-sys` (the same Win32 API without wrappers) for its one ioctl and `memchr` for scanning. Libraries are added in the milestone that first uses them, not before.
@@ -303,8 +303,8 @@ Everything else (where tab state lives, key bindings, the pane layout) is decide
 | 2 | Rename in place, new folder | 1 | done, see "Slice 2: rename and new folder" |
 | 3 | Selecting several entries | 1 | done, see "Slice 3: selecting several entries" |
 | 4 | Copy, cut, paste | 1, 3 | done, see "Slice 4: copy, cut, paste" |
-| 5 | A folder changed from outside refreshes | — | next |
-| 6 | Tabs | — | |
+| 5 | A folder changed from outside refreshes | — | done, see "Slice 5: following outside changes" |
+| 6 | Tabs | — | next |
 | 7 | Two panes | 6 | |
 | 8 | Session restore, one app instance | 6, 7 | |
 
@@ -339,7 +339,7 @@ Slice 1 comes first because it carries the one unknown: driving `IFileOperation`
 - Given a folder pasted into itself, then it is refused with the shell's message.
 
 **5–8, one line each until they are next:**
-- **5. Refresh on outside change** — a file made, renamed or removed by another program shows in the open folder within about a second (`notify` on the folders on screen only); F5 lists again; a watched folder that disappears moves the view to its parent.
+- **5. Refresh on outside change** — a file made, renamed or removed by another program shows in the open folder within about a second (a watch on the folder on screen only); F5 lists again; a watched folder that disappears moves the view to its parent.
 - **6. Tabs** — Ctrl+T, Ctrl+W, Ctrl+Tab; each tab keeps its own folder, history, selection and search; closing the last tab leaves one fresh tab. Fixes "Back keeps its entry when the previous folder fails to load".
 - **7. Two panes** — a second pane beside the first, each with its tabs; Tab switches the active pane; copy and move to the other pane's folder with one key.
 - **8. Session restore, one app instance** — the session file (decision 2) written on change and read at start; a folder that no longer exists opens its nearest existing parent; starting the app a second time brings the first window forward instead.
@@ -400,7 +400,7 @@ Known limits:
 
 Click selects one entry; Ctrl+click adds one or takes it out; Shift+click and Shift+Up/Down select from the last plainly clicked or Ctrl+clicked entry to the one reached; Ctrl+A selects the whole list; a plain arrow goes back to one. Delete sends every selected entry to the Recycle Bin in one `delete` call, which is one shell operation. It is a UI change: the `delete` command has taken a list since slice 1.
 
-Enter and F2 act on one entry, the one the keyboard is on, whatever else is selected (Explorer opens or renames all of them); F2 also reduces the selection to it. The selection is held as row numbers and goes back to one row whenever the rows change: another folder, new search results, the list after a delete or rename.
+Enter and F2 act on one entry, the one the keyboard is on, whatever else is selected (Explorer opens or renames all of them); F2 also reduces the selection to it. The selection is held as row numbers and goes back to one row whenever other rows replace the ones shown: another folder, new search results. (Since slice 5 it follows its entries when the open folder is listed again.)
 
 Seen running (debug app, files made for the purpose in a scratch folder, real mouse clicks):
 
@@ -417,7 +417,6 @@ Seen running (debug app, files made for the purpose in a scratch folder, real mo
 | One confirmation covering several entries | This machine shows none for the Recycle Bin. |
 
 Known limits:
-- After a delete (cancelled or not) or a rename the selection is one row, not what was left of the old selection: the folder was read again and row numbers from before are not trusted.
 - No way to move the keyboard without changing the selection (Ctrl+arrows, Ctrl+Space), and no rectangle selection with the mouse.
 
 ### Slice 4: copy, cut, paste (2026-12-07)
@@ -452,6 +451,45 @@ Known limits:
 - The paths on the clipboard are taken as they are: they come from whatever program put them there. One written in another form (`\\?\C:\…`, a short name) is not recognised as "already in this folder" and goes to the shell, which shows its own message.
 - If one of the copied files is gone by the time of the paste, nothing is pasted and the error does not name the file.
 - `paste` goes only into a folder `list_dir` answered for recently (the last 8, so a slow listing, and later tabs and panes, do not get a paste refused): the UI picks neither what is pasted nor an arbitrary place for it. Seen running: a folder never listed is refused with "Not a folder that is open here", one just listed takes the paste. A folder left 9 listings ago can no longer be pasted into without opening it again, which the UI never asks for.
+
+### Slice 5: following outside changes (2026-12-07)
+
+The core watches the one folder on screen (`watch.rs`): a Win32 change notification on the folder itself, not what is under it, for names, sizes and write times. It says only that something changed; 300 ms later, so that a burst is one report, the core sends the event `folder-changed` with the folder's path, and the UI lists the folder again if it is still the open one. A second notification on the parent catches the folder itself being renamed or moved, which nothing inside it shows. The UI names the folder to watch each time it changes (`watch`, only a folder `list_dir` answered for recently, as for `paste`); the watch before it ends.
+
+F5 lists the open folder again, from anywhere in the window, and no longer reloads the page as the webview would. When the open folder no longer lists (removed, renamed, moved), its parent is opened, without an entry in Back.
+
+Whenever the open folder is listed again (an outside change, F5, after this app's own delete, rename or paste) the selection and the keyboard's row follow their entries to the new rows; an entry that is gone drops out. This replaces slice 3's "back to one row". A name being typed stays. Search results are not touched; the folder under them is kept current.
+
+The `notify` crate named in the first design was not added: the notification API is already in `windows-sys`, and the folder is listed again whatever changed, so nothing needs to know which entry it was.
+
+Seen running (debug app, a scratch folder, files made, renamed and removed by another process):
+
+| Check | Result |
+|---|---|
+| A file created outside | listed 342 ms later |
+| Renamed outside; deleted outside | the new name 340 ms later; gone 337 ms later |
+| Two entries selected, a file arrives that sorts above them | the same two selected, one row lower |
+| F2 with "typed" in the field, a file arrives above | the field still holds "typed.txt" and the keyboard |
+| 2,000 files written in 0.7 s | all 2,005 rows shown 0.5 s after the last write; the folder was listed 3 times |
+| Another folder opened, then a change in the first | nothing listed |
+| F5 | one listing; the page was not loaded again |
+| The open folder removed from outside | the removal went through at once; the view was in the parent 342 ms later, no error |
+| The open folder renamed from outside | the rename went through; the view was in the parent 46 ms later, no error |
+| `watch` on a folder never listed | refused: "Not a folder that is open here" |
+
+| Not seen | Why |
+|---|---|
+| A network share or a removable drive | None at hand. A share that sends no notifications does not update by itself; F5 still lists it. |
+| A folder with tens of thousands of entries under steady change | Each report lists the whole folder again (330–680 ms for 100k entries, assumption 8). |
+| The open folder sent to the Recycle Bin from Explorer | Removed and renamed from a script instead; the Recycle Bin is a move, which the rename check covers. |
+
+Known limits:
+- A change inside a sub-folder may list the open folder once more, when it changes the sub-folder's own date.
+- If the parent of a vanished folder is gone too, the error is shown and the view stays; it does not climb further.
+- A failed listing after a change opens the parent whatever the reason, so a share that drops for a moment does the same.
+- A folder renamed from outside while open is left, not followed to its new name.
+- Two folders opened within a moment of each other could leave the older one watched; opening a folder or F5 puts it right. Not seen.
+- An outside rename of the selected entry leaves the keyboard on its old row, not on the renamed entry.
 
 ## Deferred
 

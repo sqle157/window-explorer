@@ -17,7 +17,7 @@
 | Auth | none detected | — |
 
 Commands:
-- Rust tests: `cargo test --manifest-path src-tauri/Cargo.toml` (the `fileops` tests send a few temp files to the Recycle Bin on every run). The core uses `windows-sys` for plain Win32 and the `windows` crate for the shell's COM interfaces (`IFileOperation`) and the clipboard (`clipboard.rs`; no test touches the real clipboard).
+- Rust tests: `cargo test --manifest-path src-tauri/Cargo.toml` (the `fileops` tests send a few temp files to the Recycle Bin on every run). The core uses `windows-sys` for plain Win32 and the `windows` crate for the shell's COM interfaces (`IFileOperation`) and the clipboard (`clipboard.rs`; no test touches the real clipboard). The `watch` tests make and remove folders under the temp folder and wait on real change notifications (about 1.5 s in all).
 - Indexer (separate crate, `windows-sys` + `memchr`): `cargo test --manifest-path indexer/Cargo.toml`; `cargo build --release --manifest-path indexer/Cargo.toml`; the app starts it elevated (`indexer serve <app process id>`); by hand it needs an elevated prompt
 - UI type-check and build: `pnpm build`
 - Whole app, debug, no installer: `pnpm tauri build --debug --no-bundle`

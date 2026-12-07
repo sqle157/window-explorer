@@ -7,9 +7,10 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 | Module | What it does |
 |---|---|
 | `src-tauri/src/main.rs` | Windows entry point; calls `run()`. |
-| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only), `delete` (to the Recycle Bin), `rename`, `new_folder`, `copy` (to the clipboard), `paste` (from it, into a folder) and `search` (a newer search supersedes the walk of an older one). |
+| `src-tauri/src/lib.rs` | Builds and runs the Tauri app; the commands `list_dir`, `open_path` (existing files by full path only), `delete` (to the Recycle Bin), `rename`, `new_folder`, `copy` (to the clipboard), `paste` (from it, into a folder), `watch` (the folder on screen; sends the event `folder-changed`) and `search` (a newer search supersedes the walk of an older one). |
 | `src-tauri/src/fileops.rs` | File operations through the shell (`IFileOperation`): `deletable` (which paths may be removed or renamed), `recycle` (to the Recycle Bin), `named` (which names are allowed), `rename`, `new_folder` (first free of "New folder", "New folder (2)", …) and `transfer` (copy or move into a folder). Each operation runs on a thread of its own. |
 | `src-tauri/src/clipboard.rs` | File lists on the Windows clipboard, in Explorer's format: `pack` / `unpack` (`CF_HDROP` bytes), `moving` (copy or cut), `put`, `take`, `clear`. |
+| `src-tauri/src/watch.rs` | `watch(folder, changed)`: calls back when the folder's contents change, bursts merged, and once when the folder itself is removed or renamed. Win32 change notifications on a thread of its own; dropping the `Watch` ends it. |
 | `src-tauri/src/listing.rs` | `Entry`, `resolve` (typed path made absolute) and `list_dir` (folders first, then by name). |
 | `src-tauri/src/search.rs` | `search`: walks a folder tree for names matching every word of a query, capped, skipping unreadable folders and never entering junctions. |
 | `indexer/src/record.rs` | NTFS file records parsed from bytes: fixup check, every long name with its parent, extension records, `$MFT` extents. No disk access. |
@@ -30,12 +31,13 @@ A Tauri 2 desktop app. One door in: `src-tauri/src/main.rs` calls `explorer_lib:
 - Directory listing: `App.go` → `list_dir` command → `listing::list_dir` on a blocking thread → `Listing` back to the table.
 - Search: typing in the search box → 150 ms pause → `search` command → `indexer::ask` over the pipe (every indexed drive), or on any failure `search::search` walking the current folder (reply marked `folderOnly`) → up to 500 `Entry` hits replace the table rows; Escape or navigating returns to the folder.
 - Keeping current: per drive, `Journal::open` (before the file table is read) → `journal::follow` polls the volume's change journal (volume opened per poll, 0.3 s pause when idle) → `Index::apply` under that drive's write lock; queries take read locks. A drive without a journal stays a startup snapshot.
-- Selection: click, Ctrl+click, Shift+click, Shift+arrows, Ctrl+A in `App.select`; held as row numbers, back to one row whenever the rows change. Enter and F2 act on the row the keyboard is on.
+- Selection: click, Ctrl+click, Shift+click, Shift+arrows, Ctrl+A in `App.select`; held as row numbers, back to one row when another folder or new results replace the rows; it follows its entries when the open folder is listed again. Enter and F2 act on the row the keyboard is on.
 - Delete: Delete key on the selected entries, all in one call → `delete` command → `fileops::deletable`, then `fileops::recycle` (the shell asks and reports in its own dialogs) → `true` lists the folder again or drops the search hit; `false` (cancelled) changes nothing.
 - Rename: F2 turns the selected name into a text field (Enter applies, Escape or clicking away cancels) → `rename` command → `fileops::deletable` and `fileops::named`, a taken name refused, then the shell → the new full path; the folder is listed again with that row selected, or the search hit is patched. A refusal keeps the field open.
 - New folder: Ctrl+Shift+N (not in search results) → `new_folder` command → `fileops::new_folder` → its full path; the folder is listed again, the new row selected and put into rename.
 - Copy, cut: Ctrl+C / Ctrl+X on the selected entries → `copy` command → `fileops::targets`, then `clipboard::put`.
 - Paste: Ctrl+V (not in search results) → `paste` command with the open folder only (refused unless `list_dir` answered for that folder among its last 8, `Listed` in `lib.rs`) → `clipboard::take` (the sources are never named by the UI) → `fileops::transfer` (copy or move through the shell; a copy into its own folder gets "name - Copy") → a pasted cut empties the clipboard → the folder is listed again.
+- Following outside changes: the UI calls `watch` with the open folder (refused unless listed, like `paste`) → `watch::watch` replaces the watch before it → a change, 300 ms later → event `folder-changed` with the folder's path → `App.refresh` lists it again if it is the open one, keeping the selection and a name being typed. F5 does the same by hand. A folder that no longer lists → its parent is opened.
 - Open: double-click or Enter on a file → `open_path` → the shell's default app.
 
 ## Decisions <!-- trust: verified -->
