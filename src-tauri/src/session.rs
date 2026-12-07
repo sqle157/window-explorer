@@ -40,6 +40,9 @@ pub fn load(file: &Path) -> Option<Session> {
 
 /// Writes the session to `file`, making its folder if needed. Written beside
 /// it and then renamed over it: a crash partway leaves the session before.
+// ponytail: not flushed to disk before the rename, so a power cut right after
+// a save can leave an empty file, which loads as no session. `sync_all`
+// before the rename is the upgrade; it costs a disk flush on every change.
 pub fn save(file: &Path, session: &Session) -> io::Result<()> {
     let stored = Stored { version: VERSION, session: session.clone() };
     if let Some(folder) = file.parent() {

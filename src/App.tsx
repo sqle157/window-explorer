@@ -115,8 +115,9 @@ function Tab({
   const table = useRef<TableVirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
 
-  /// Opens a folder. True once it is the one shown.
-  async function go(path: string | null, remember = true): Promise<boolean> {
+  /// Opens a folder. True once it is the one shown. `quiet`: a failure is
+  /// not shown, because the caller goes on to try another folder.
+  async function go(path: string | null, remember = true, quiet = false): Promise<boolean> {
     const request = ++latest.current;
     try {
       const next = await invoke<Listing>("list_dir", { path });
@@ -135,7 +136,7 @@ function Tab({
       setRenaming(null);
       return true;
     } catch (e) {
-      if (request === latest.current) setError(String(e));
+      if (request === latest.current && !quiet) setError(String(e));
       return false;
     }
   }
@@ -152,7 +153,7 @@ function Tab({
       for (let path = start; ; path = above(path)) {
         const mine = latest.current + 1;
         // Stops, too, when another folder was asked for meanwhile.
-        if ((await go(path)) || latest.current !== mine || path === null) return;
+        if ((await go(path, true, path !== null)) || latest.current !== mine || path === null) return;
       }
     })();
   }, []);
@@ -912,7 +913,7 @@ function App() {
   useEffect(() => {
     if (now === null || now === saved.current) return;
     saved.current = now;
-    saving.current = saving.current.then(() => invoke("session_save", { session: JSON.parse(now) })).catch(() => {});
+    saving.current = saving.current.then(() => invoke("session_save", { session: JSON.parse(now) })).catch((e) => console.error("The session was not saved:", e));
   }, [now]);
 
   const activate = (e: React.SyntheticEvent) =>

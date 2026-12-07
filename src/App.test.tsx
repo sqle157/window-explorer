@@ -2150,3 +2150,53 @@ test("the session as loaded is not saved again until something changes", async (
 
   await waitFor(() => expect(savedSessions).toEqual([onePane([HOME, `${HOME}\\Docs`], 0)]));
 });
+
+test("no error shows while a folder that is gone is still being looked for", async () => {
+  session = onePane([`${HOME}\\Docs\\old`]);
+  let answer = () => {};
+  // The folder above it takes its time, as a share would.
+  slow[`${HOME}\\Docs`] = new Promise((resolve) => (answer = resolve));
+  start();
+  await waitFor(() => expect(calls).toContainEqual(["list_dir", `${HOME}\\Docs`]));
+
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  answer();
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+});
+
+test("a folder opened while one that is gone is still being looked for stays", async () => {
+  session = onePane(["C:\\gone\\deep"]);
+  let answer = () => {};
+  slow["C:\\gone\\deep"] = new Promise((resolve) => (answer = resolve));
+  const user = start();
+  await waitFor(() => expect(calls).toContainEqual(["list_dir", "C:\\gone\\deep"]));
+  await user.type(screen.getByLabelText("Address"), "C:\\Users{Enter}");
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+
+  answer();
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(address()).toBe("C:\\Users");
+});
+
+test("a second pane opened again after a restored one starts afresh", async () => {
+  session = {
+    split: true,
+    active: 1,
+    panes: [
+      { tabs: [HOME], front: 0 },
+      { tabs: [`${HOME}\\Docs`, "C:\\Users"], front: 1 },
+    ],
+  };
+  const user = start();
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["Docs", "Users"]));
+  // The keyboard is where it was: in the pane that was active.
+  expect(document.activeElement).toBe(paneList("Right"));
+  await splitKey(user);
+  expect(rightPane()).toBeNull();
+
+  await splitKey(user);
+
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["me"]));
+});
