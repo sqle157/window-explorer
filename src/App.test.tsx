@@ -1966,3 +1966,15 @@ test("Ctrl+Shift+C in a text field is left to the field", async () => {
 
   expect(sent).toEqual([]);
 });
+
+test("after the second pane is closed Ctrl+Shift+C does nothing", async () => {
+  const user = await twoPanes();
+  await splitKey(user);
+  expect(rightPane()).toBeNull();
+  await user.click(screen.getByText("notes.txt"));
+
+  await sendKey(user, "c");
+  await new Promise((r) => setTimeout(r));
+
+  expect(sent).toEqual([]);
+});

@@ -175,11 +175,12 @@ async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Re
 async fn paste(
     window: tauri::WebviewWindow,
     listed: tauri::State<'_, Listed>,
+    watching: tauri::State<'_, Watching>,
     dest: String,
 ) -> Result<bool, String> {
     // Only into a folder this app has shown: the caller picks neither what is
     // pasted nor an arbitrary place for it.
-    if !listed.holds(&dest) {
+    if !open_here(&listed, &watching, &dest) {
         return Err(format!("Not a folder that is open here: {dest}"));
     }
     let owner = owner(&window)?;
@@ -205,11 +206,12 @@ async fn paste(
 async fn send(
     window: tauri::WebviewWindow,
     listed: tauri::State<'_, Listed>,
+    watching: tauri::State<'_, Watching>,
     paths: Vec<String>,
     dest: String,
     moving: bool,
 ) -> Result<bool, String> {
-    if !listed.holds(&dest) {
+    if !open_here(&listed, &watching, &dest) {
         return Err(format!("Not a folder that is open here: {dest}"));
     }
     let (did, doing) = if moving { ("moved", "move") } else { ("copied", "copy") };
@@ -224,13 +226,14 @@ async fn send(
 /// The two panes a window can show.
 const PANES: u32 = 2;
 
-/// The watch on the folder showing in each pane, by pane number.
+/// The folder showing in each pane and the watch on it, by pane number.
 #[derive(Default)]
-struct Watching(Mutex<HashMap<u32, watch::Watch>>);
+struct Watching(Mutex<HashMap<u32, (String, watch::Watch)>>);
 
 impl Watching {
-    /// Puts `watch` in place of the pane's watch, ending the one before.
-    fn set(&self, pane: u32, watch: Option<watch::Watch>) {
+    /// Puts a folder and its watch in place of the pane's, ending the watch
+    /// before.
+    fn set(&self, pane: u32, watch: Option<(String, watch::Watch)>) {
         let before = {
             let mut panes = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             match watch {
@@ -241,6 +244,19 @@ impl Watching {
         // Ended outside the lock: it waits for the old watch's thread.
         drop(before);
     }
+
+    /// Whether `folder` is showing in a pane, whatever its capitals.
+    fn holds(&self, folder: &str) -> bool {
+        let panes = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        panes.values().any(|(shown, _)| shown.to_lowercase() == folder.to_lowercase())
+    }
+}
+
+/// Whether `folder` is one this app is showing or showed recently: the only
+/// kind files are pasted or sent into. A pane's folder counts for as long as
+/// it is watched, however many folders the other pane has been through since.
+fn open_here(listed: &Listed, watching: &Watching, folder: &str) -> bool {
+    listed.holds(folder) || watching.holds(folder)
 }
 
 /// Ends the watch of the pane numbered `pane`.
@@ -279,7 +295,7 @@ async fn watch(
             let _ = to.emit(name, &folder);
         })
         .map_err(|e| e.to_string())?;
-        app.state::<Watching>().set(pane, Some(started));
+        app.state::<Watching>().set(pane, Some((path, started)));
         Ok(())
     })
     .await
@@ -335,15 +351,34 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_a_pane_watches_stays_open_however_many_others_are_listed() {
+        let (listed, watching) = (Listed::default(), Watching::default());
+        let (shown, on_shown, _) = watched("stays-open");
+        let shown = shown.to_string_lossy().into_owned();
+        listed.note(&shown);
+        watching.set(1, Some((shown.clone(), on_shown)));
+        // The other pane goes through more folders than `Listed` keeps.
+        for other in 0..=Listed::KEPT {
+            listed.note(&format!("C:\\other-{other}"));
+        }
+
+        assert!(!listed.holds(&shown));
+        assert!(open_here(&listed, &watching, &shown.to_uppercase()));
+
+        watching.set(1, None);
+        assert!(!open_here(&listed, &watching, &shown));
+    }
+
+    #[test]
     fn a_panes_watch_replaces_only_its_own() {
         let watching = Watching::default();
         let (left, on_left, left_reports) = watched("replaced-left");
         let (right, on_right, right_reports) = watched("replaced-right");
-        watching.set(0, Some(on_left));
-        watching.set(1, Some(on_right));
+        watching.set(0, Some((String::new(), on_left)));
+        watching.set(1, Some((String::new(), on_right)));
 
         let (_, on_another, _) = watched("replaced-another");
-        watching.set(0, Some(on_another));
+        watching.set(0, Some((String::new(), on_another)));
         change(&[&left, &right]);
 
         assert_eq!(left_reports.load(Ordering::SeqCst), 0);
@@ -355,8 +390,8 @@ mod tests {
         let watching = Watching::default();
         let (left, on_left, left_reports) = watched("ended-left");
         let (right, on_right, right_reports) = watched("ended-right");
-        watching.set(0, Some(on_left));
-        watching.set(1, Some(on_right));
+        watching.set(0, Some((String::new(), on_left)));
+        watching.set(1, Some((String::new(), on_right)));
 
         watching.set(1, None);
         change(&[&left, &right]);
