@@ -197,22 +197,77 @@ async fn paste(
     .map_err(|e| e.to_string())?
 }
 
-/// The watch on the folder on screen. Replacing it ends the one before.
-#[derive(Default)]
-struct Watching(Mutex<Option<watch::Watch>>);
+/// Copies the named files and folders into the folder `dest`, or moves them
+/// if `moving`, leaving the clipboard alone. `dest` must be a folder
+/// `list_dir` answered for recently. `false`: nothing to do, or the user
+/// cancelled, possibly partway.
+#[tauri::command]
+async fn send(
+    window: tauri::WebviewWindow,
+    listed: tauri::State<'_, Listed>,
+    paths: Vec<String>,
+    dest: String,
+    moving: bool,
+) -> Result<bool, String> {
+    if !listed.holds(&dest) {
+        return Err(format!("Not a folder that is open here: {dest}"));
+    }
+    let (did, doing) = if moving { ("moved", "move") } else { ("copied", "copy") };
+    let targets = fileops::targets(&paths)
+        .map_err(|refused| refused.replace("deleted", did).replace("delete", doing))?;
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || fileops::transfer(owner, &targets, &dest, moving))
+        .await
+        .map_err(|e| e.to_string())?
+}
 
-/// Watches the folder `path`, in place of the one watched before: the event
-/// `folder-changed`, carrying `path`, follows each change in it, and
-/// `folder-gone` says the folder was removed or renamed and is no longer
-/// watched. Only a
-/// folder `list_dir` answered for recently.
+/// The two panes a window can show.
+const PANES: u32 = 2;
+
+/// The watch on the folder showing in each pane, by pane number.
+#[derive(Default)]
+struct Watching(Mutex<HashMap<u32, watch::Watch>>);
+
+impl Watching {
+    /// Puts `watch` in place of the pane's watch, ending the one before.
+    fn set(&self, pane: u32, watch: Option<watch::Watch>) {
+        let before = {
+            let mut panes = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match watch {
+                Some(watch) => panes.insert(pane, watch),
+                None => panes.remove(&pane),
+            }
+        };
+        // Ended outside the lock: it waits for the old watch's thread.
+        drop(before);
+    }
+}
+
+/// Ends the watch of the pane numbered `pane`.
+#[tauri::command]
+async fn unwatch(app: tauri::AppHandle, pane: u32) -> Result<(), String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Watching>().set(pane, None))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Watches the folder `path` for the pane numbered `pane`, in place of the one
+/// that pane watched before: the event `folder-changed`, carrying `path`,
+/// follows each change in it, and `folder-gone` says the folder was removed or
+/// renamed and is no longer watched. Only a folder `list_dir` answered for
+/// recently.
 #[tauri::command]
 async fn watch(
     app: tauri::AppHandle,
     listed: tauri::State<'_, Listed>,
+    pane: u32,
     path: String,
 ) -> Result<(), String> {
     use tauri::{Emitter, Manager};
+    if pane >= PANES {
+        return Err(format!("No such pane: {pane}"));
+    }
     if !listed.holds(&path) {
         return Err(format!("Not a folder that is open here: {path}"));
     }
@@ -224,14 +279,7 @@ async fn watch(
             let _ = to.emit(name, &folder);
         })
         .map_err(|e| e.to_string())?;
-        let watching = app.state::<Watching>();
-        let before = watching
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .replace(started);
-        // Ended outside the lock: it waits for the old watch's thread.
-        drop(before);
+        app.state::<Watching>().set(pane, Some(started));
         Ok(())
     })
     .await
@@ -251,7 +299,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, list_dir, new_folder, open_path, paste, rename, search, watch
+            copy, delete, list_dir, new_folder, open_path, paste, rename, search, send, unwatch,
+            watch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -260,6 +309,61 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A watch on a fresh folder under the temp folder, and how often it reported.
+    fn watched(name: &str) -> (std::path::PathBuf, watch::Watch, Arc<AtomicUsize>) {
+        let dir =
+            std::env::temp_dir().join(format!("explorer-panes-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let watch = watch::watch(&dir, move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+        })
+        .unwrap();
+        (dir, watch, count)
+    }
+
+    /// Makes a file in each folder and gives the reports time to arrive.
+    fn change(folders: &[&std::path::PathBuf]) {
+        for folder in folders {
+            std::fs::write(folder.join("new.txt"), "x").unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(900));
+    }
+
+    #[test]
+    fn a_panes_watch_replaces_only_its_own() {
+        let watching = Watching::default();
+        let (left, on_left, left_reports) = watched("replaced-left");
+        let (right, on_right, right_reports) = watched("replaced-right");
+        watching.set(0, Some(on_left));
+        watching.set(1, Some(on_right));
+
+        let (_, on_another, _) = watched("replaced-another");
+        watching.set(0, Some(on_another));
+        change(&[&left, &right]);
+
+        assert_eq!(left_reports.load(Ordering::SeqCst), 0);
+        assert!(right_reports.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn ending_a_panes_watch_leaves_the_other() {
+        let watching = Watching::default();
+        let (left, on_left, left_reports) = watched("ended-left");
+        let (right, on_right, right_reports) = watched("ended-right");
+        watching.set(0, Some(on_left));
+        watching.set(1, Some(on_right));
+
+        watching.set(1, None);
+        change(&[&left, &right]);
+
+        assert!(left_reports.load(Ordering::SeqCst) > 0);
+        assert_eq!(right_reports.load(Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn a_paste_may_go_only_into_a_folder_that_was_listed() {
