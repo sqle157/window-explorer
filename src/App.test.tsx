@@ -1480,6 +1480,7 @@ test("Ctrl+Tab goes to the next tab and wraps; Ctrl+Shift+Tab goes back", async 
   await user.keyboard("{Control>}{Tab}{/Control}");
   expect(frontTab()).toBe(0);
   expect(frontAddress()).toBe(HOME);
+  expect(document.activeElement).toBe(front().getByLabelText("Files"));
   await user.keyboard("{Control>}{Tab}{/Control}");
   expect(frontTab()).toBe(1);
 
@@ -1498,6 +1499,7 @@ test("Ctrl+W closes the tab and moves to its neighbour", async () => {
   expect(tabNames()).toEqual(["me", "Docs"]);
   expect(frontTab()).toBe(1);
   expect(frontAddress()).toBe(`${HOME}\\Docs`);
+  expect(document.activeElement).toBe(front().getByLabelText("Files"));
 
   // Not the last one: the tab after it does.
   await user.click(screen.getAllByRole("tab")[0]);
@@ -1627,4 +1629,56 @@ test("closing a tab while its folder is still loading leaves the others alone", 
   expect(tabNames()).toEqual(["me"]);
   expect(frontAddress()).toBe(HOME);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Back clicked twice before the first folder arrives goes back two folders", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.click(screen.getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+  await user.click(screen.getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(address()).toBe("C:\\"));
+  let arrive = () => {};
+  slow["C:\\Users"] = new Promise((resolve) => (arrive = resolve));
+
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  arrive();
+
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect((screen.getByRole("button", { name: "Back" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("closing a tab stops the search still running for it", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await front().findByText("Docs");
+  let answer = () => {};
+  slow.zzz = new Promise((resolve) => (answer = resolve));
+  await user.type(front().getByLabelText("Search"), "zzz");
+  await waitFor(() => expect(queries).toContain("zzz"));
+  const tab = searchTabs[queries.indexOf("zzz")];
+
+  await user.keyboard("{Control>}w{/Control}");
+
+  // An empty search for the same tab makes the core drop its walk.
+  await waitFor(() => expect(queries[queries.length - 1]).toBe(""));
+  expect(searchTabs[searchTabs.length - 1]).toBe(tab);
+  answer();
+});
+
+test("a folder opening in a hidden tab does not take the watch", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  let arrive = () => {};
+  slow[`${HOME}\\Docs`] = new Promise((resolve) => (arrive = resolve));
+  await user.dblClick(screen.getByText("Docs"));
+  await newTab(user);
+  await waitFor(() => expect(watched).toEqual([HOME, HOME]));
+
+  arrive();
+
+  await waitFor(() => expect(tabNames()).toEqual(["Docs", "me"]));
+  expect(watched).toEqual([HOME, HOME]);
 });

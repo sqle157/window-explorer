@@ -308,6 +308,15 @@ function Tab({
         invoke("watch", { path: open.path }).catch(() => {});
     });
   };
+  // A tab that is closed stops the folder walk still running for it: no
+  // later search from this tab would.
+  useEffect(
+    () => () => {
+      const path = view.current.listing?.path;
+      if (walking.current && path) invoke("search", { tab: id, path, query: "" }).catch(() => {});
+    },
+    [],
+  );
   // Coming to the front: what changed meanwhile is listed, and the core's one
   // watch moves here.
   const wasActive = useRef(active);
@@ -428,11 +437,17 @@ function Tab({
     if (listing?.parent) go(listing.parent);
   }
 
+  // Back steps asked for and not yet answered: a second click goes one further.
+  const steps = useRef(0);
   async function goBack() {
-    const previous = back[back.length - 1];
-    if (previous === undefined) return;
-    // Dropped only once it has opened: one that fails can be tried again.
-    if (await go(previous, false)) setBack((b) => b.slice(0, -1));
+    const index = back.length - 1 - steps.current;
+    if (index < 0) return;
+    steps.current++;
+    const opened = await go(back[index], false);
+    steps.current--;
+    // Dropped, with those after it, only once it has opened: one that fails
+    // can be tried again.
+    if (opened) setBack((b) => b.slice(0, index));
   }
 
   /// Moves the keyboard to row `index`: alone, or with Shift everything from
@@ -594,7 +609,9 @@ function App() {
   /// A new tab at the end, on the folder the tab in front is in.
   function add() {
     const id = ids.current++;
-    setTabs([...tabs, { id, start: tabs.find((tab) => tab.id === front)?.path ?? null, path: null }]);
+    // From the list as it will be, not as last drawn: a tab may just have
+    // reported its folder.
+    setTabs((all) => [...all, { id, start: all.find((tab) => tab.id === front)?.path ?? null, path: null }]);
     setFront(id);
   }
 
@@ -609,7 +626,7 @@ function App() {
       setFront(fresh);
       return;
     }
-    setTabs(rest);
+    setTabs((all) => all.filter((tab) => tab.id !== id));
     if (id === front) setFront((rest[at] ?? rest[at - 1]).id);
   }
 
@@ -640,10 +657,12 @@ function App() {
   // The list of the tab in front takes the keyboard whenever that tab changes:
   // the click or key that changed it left the keyboard on a tab's button, on a
   // tab now hidden, or nowhere.
-  const started = useRef(false);
+  // Not at the start, when nothing has changed yet.
+  const seen = useRef(`${front}/${tabs.length}`);
   useEffect(() => {
-    if (started.current) panels.current?.querySelector<HTMLElement>("section:not([hidden]) .files")?.focus();
-    started.current = true;
+    const now = `${front}/${tabs.length}`;
+    if (now !== seen.current) panels.current?.querySelector<HTMLElement>("section:not([hidden]) .files")?.focus();
+    seen.current = now;
   }, [front, tabs.length]);
 
   return (
