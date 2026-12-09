@@ -12,6 +12,12 @@ const VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pane {
     pub tabs: Vec<Option<String>>,
+    /// How each tab shows its entries: a list in the order of `tabs`, which
+    /// the page gives and reads. Kept as it comes, whatever it is, so that
+    /// views this build cannot read never cost the tabs; a file from before
+    /// views has none.
+    #[serde(default)]
+    pub views: serde_json::Value,
     pub front: usize,
 }
 
@@ -72,8 +78,12 @@ mod tests {
             split: true,
             active: 1,
             panes: vec![
-                Pane { tabs: vec![Some("C:\\Users".into()), None], front: 1 },
-                Pane { tabs: vec![Some("D:\\Phim ảnh".into())], front: 0 },
+                Pane {
+                    tabs: vec![Some("C:\\Users".into()), None],
+                    views: serde_json::json!(["grid", "details"]),
+                    front: 1,
+                },
+                Pane { tabs: vec![Some("D:\\Phim ảnh".into())], views: serde_json::json!(["details"]), front: 0 },
             ],
         }
     }
@@ -85,6 +95,33 @@ mod tests {
         save(&file, &two_panes()).unwrap();
 
         assert_eq!(load(&file), Some(two_panes()));
+    }
+
+    #[test]
+    fn a_session_saved_before_views_loads_with_none() {
+        let file = scratch("before-views").join("session.json");
+        let before = r#"{"version":1,"split":false,"active":0,"panes":[{"tabs":["C:\\Users",null],"front":1}]}"#;
+        fs::write(&file, before).unwrap();
+
+        let session = load(&file).unwrap();
+
+        let pane = Pane { tabs: vec![Some("C:\\Users".into()), None], views: serde_json::Value::Null, front: 1 };
+        assert_eq!(session, Session { split: false, active: 0, panes: vec![pane] });
+    }
+
+    #[test]
+    fn views_that_make_no_sense_do_not_cost_the_session() {
+        for views in ["[7, \"grid\"]", "\"grid\"", "null", "{}"] {
+            let file = scratch("odd-views").join("session.json");
+            let odd = format!(
+                r#"{{"version":1,"split":false,"active":0,"panes":[{{"tabs":["C:\\Users"],"views":{views},"front":0}}]}}"#
+            );
+            fs::write(&file, odd).unwrap();
+
+            let session = load(&file).expect(views);
+
+            assert_eq!(session.panes[0].tabs, [Some("C:\\Users".to_string())], "{views}");
+        }
     }
 
     #[test]
@@ -120,7 +157,7 @@ mod tests {
         let dir = scratch("replace");
         let file = dir.join("session.json");
         save(&file, &two_panes()).unwrap();
-        let one = Session { split: false, active: 0, panes: vec![Pane { tabs: vec![None], front: 0 }] };
+        let one = Session { split: false, active: 0, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), front: 0 }] };
 
         save(&file, &one).unwrap();
 
