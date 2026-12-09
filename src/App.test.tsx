@@ -2005,7 +2005,12 @@ test("after the second pane is closed Ctrl+Shift+C does nothing", async () => {
 
 // The session: tabs and panes saved as they change, and brought back at start.
 const lastSaved = () => savedSessions[savedSessions.length - 1];
-const onePane = (tabs: (string | null)[], front = 0) => ({ split: false, active: 0, panes: [{ tabs, front }] });
+// One pane's session; every tab in details unless `views` says otherwise.
+const onePane = (tabs: unknown[], front = 0, views: unknown[] = tabs.map(() => "details")) => ({
+  split: false,
+  active: 0,
+  panes: [{ tabs, views, front }],
+});
 
 test("with no session the app starts on the home folder", async () => {
   let answer = () => {};
@@ -2123,8 +2128,8 @@ test("splitting and closing the second pane save the session", async () => {
       split: true,
       active: 1,
       panes: [
-        { tabs: [HOME], front: 0 },
-        { tabs: [HOME], front: 0 },
+        { tabs: [HOME], views: ["details"], front: 0 },
+        { tabs: [HOME], views: ["details"], front: 0 },
       ],
     }),
   );
@@ -2155,6 +2160,97 @@ test("the session as loaded is not saved again until something changes", async (
   await user.click(screen.getAllByRole("tab")[0]);
 
   await waitFor(() => expect(savedSessions).toEqual([onePane([HOME, `${HOME}\\Docs`], 0)]));
+});
+
+// Whether the tab in front shows a grid.
+const asGrid = () => filesList().classList.contains("grid");
+
+test("switching a tab's view saves it with the session", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME, HOME], 1)));
+
+  await gridKey(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME, HOME], 1, ["details", "grid"])));
+
+  await detailsKey(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME, HOME], 1)));
+});
+
+test("tabs come back in the view they were in", async () => {
+  session = onePane([HOME, `${HOME}\\Docs`], 1, ["details", "grid"]);
+  const user = start();
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs"]));
+  await waitFor(() => expect(asGrid()).toBe(true));
+  expect(pressed("Grid")).toBe("true");
+  // Loaded, not changed: nothing to save.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(savedSessions).toEqual([]);
+
+  await user.click(screen.getAllByRole("tab")[0]);
+  await waitFor(() => expect(frontAddress()).toBe(HOME));
+  expect(asGrid()).toBe(false);
+  expect(pressed("Details")).toBe("true");
+});
+
+test("two panes come back each with its tabs' views", async () => {
+  session = {
+    split: true,
+    active: 0,
+    panes: [
+      { tabs: [HOME], views: ["grid"], front: 0 },
+      { tabs: [`${HOME}\\Docs`], views: ["details"], front: 0 },
+    ],
+  };
+  start();
+
+  await waitFor(() => expect(paneTabs("Right")).toEqual(["Docs"]));
+  await waitFor(() => expect(paneList("Left").classList.contains("grid")).toBe(true));
+  expect(paneList("Right").classList.contains("grid")).toBe(false);
+});
+
+test("a session saved before views opens every tab as details", async () => {
+  // As the core answers for such a file: no views.
+  session = { split: false, active: 0, panes: [{ tabs: [HOME, `${HOME}\\Docs`], views: null, front: 1 }] };
+  const user = start();
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs"]));
+  expect(asGrid()).toBe(false);
+  // Its file is left as it is until something changes.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(savedSessions).toEqual([]);
+  await user.click(screen.getAllByRole("tab")[0]);
+  await waitFor(() => expect(frontAddress()).toBe(HOME));
+  expect(asGrid()).toBe(false);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a view the app does not know opens as details, and the tabs keep their own views", async () => {
+  // The second tab is no folder and is dropped; its view goes with it.
+  session = onePane([HOME, 5, `${HOME}\\Docs`, "C:\\Users"], 0, ["sideways", "details", "grid", 7]);
+  const user = start();
+
+  await waitFor(() => expect(tabNames()).toEqual(["me", "Docs", "Users"]));
+  expect(asGrid()).toBe(false);
+  await user.click(screen.getAllByRole("tab")[1]);
+  await waitFor(() => expect(frontAddress()).toBe(`${HOME}\\Docs`));
+  expect(asGrid()).toBe(true);
+  await user.click(screen.getAllByRole("tab")[2]);
+  await waitFor(() => expect(frontAddress()).toBe("C:\\Users"));
+  expect(asGrid()).toBe(false);
+});
+
+test("a new tab is saved in the view it took from the tab in front", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await gridKey(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME], 0, ["grid"])));
+
+  await newTab(user);
+
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME, HOME], 1, ["grid", "grid"])));
 });
 
 test("no error shows while a folder that is gone is still being looked for", async () => {

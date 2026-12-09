@@ -876,8 +876,9 @@ function Tab({
 }
 
 type Open = { id: number; start: string | null; path: string | null; view: View };
-/// A pane as the session keeps it: each tab's folder, and the tab in front.
-type Kept = { tabs: (string | null)[]; front: number };
+/// A pane as the session keeps it: each tab's folder and, in the same order,
+/// its view; and the tab in front.
+type Kept = { tabs: (string | null)[]; views: View[]; front: number };
 type Session = { split: boolean; active: number; panes: Kept[] };
 
 /// What a tab is called: its folder's name, or the whole path for a drive.
@@ -925,7 +926,9 @@ function Pane({
   onSplit?: () => void;
 }) {
   const [tabs, setTabs] = useState<Open[]>(() =>
-    (first?.tabs ?? [start]).map((start): Open => ({ id: ids.current++, start, path: null, view: "details" })),
+    (first?.tabs ?? [start]).map(
+      (start, at): Open => ({ id: ids.current++, start, path: null, view: first?.views[at] ?? "details" }),
+    ),
   );
   const [front, setFront] = useState(() => tabs[first?.front ?? 0].id);
   const panels = useRef<HTMLDivElement>(null);
@@ -1012,6 +1015,7 @@ function Pane({
   // A tab still opening is kept as the folder it is opening.
   const kept = JSON.stringify({
     tabs: tabs.map((tab) => tab.path ?? tab.start),
+    views: tabs.map((tab) => tab.view),
     front: tabs.findIndex((tab) => tab.id === front),
   });
   useEffect(() => onTabs(JSON.parse(kept)), [kept]);
@@ -1071,10 +1075,19 @@ function sane(raw: unknown): Session | null {
   const panes = from.panes
     .slice(0, 2)
     .map((pane): Kept => {
-      const tabs = (Array.isArray(pane?.tabs) ? pane.tabs : []).filter(
-        (tab): tab is string | null => tab === null || typeof tab === "string",
-      );
-      return { tabs, front: Number.isInteger(pane?.front) && tabs[pane.front] !== undefined ? pane.front : 0 };
+      // Each tab with its view, so a tab left out takes its view with it. A
+      // session from before views has none, and a view not known here (one
+      // of a later build's) is no reason to lose the tab: both are details.
+      const views: unknown[] = Array.isArray(pane?.views) ? pane.views : [];
+      const kept = (Array.isArray(pane?.tabs) ? pane.tabs : [])
+        .map((tab: unknown, at: number) => ({ tab, view: views[at] === "grid" ? ("grid" as const) : ("details" as const) }))
+        .filter((one): one is { tab: string | null; view: View } => one.tab === null || typeof one.tab === "string");
+      const tabs = kept.map((one) => one.tab);
+      return {
+        tabs,
+        views: kept.map((one) => one.view),
+        front: Number.isInteger(pane?.front) && tabs[pane.front] !== undefined ? pane.front : 0,
+      };
     })
     .filter((pane) => pane.tabs.length > 0);
   if (panes.length === 0) return null;
