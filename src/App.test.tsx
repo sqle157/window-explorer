@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
-import { VirtuosoMockContext } from "react-virtuoso";
+import { VirtuosoGridMockContext, VirtuosoMockContext } from "react-virtuoso";
 import App from "./App";
 
 const dir = (name: string, path: string) => ({ name, path, isDir: true, size: 0, modifiedMs: 0 });
@@ -205,7 +205,9 @@ function start() {
   render(<App />, {
     wrapper: ({ children }) => (
       <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 28 }}>
-        {children}
+        <VirtuosoGridMockContext.Provider value={{ viewportHeight: 600, viewportWidth: 416, itemHeight: 100, itemWidth: 104 }}>
+          {children}
+        </VirtuosoGridMockContext.Provider>
       </VirtuosoMockContext.Provider>
     ),
   });
@@ -2203,9 +2205,10 @@ test("a second pane opened again after a restored one starts afresh", async () =
 });
 
 // The picture in the row of that name, and what it asks the core for.
-const icon = (name: string) => screen.getByText(name).closest("td")!.querySelector("img.icon") as HTMLImageElement;
-const asks = (name: string) => {
-  const address = new URL(icon(name).src);
+const icon = (name: string, within = "td") =>
+  screen.getByText(name).closest(within)!.querySelector("img.icon") as HTMLImageElement;
+const asks = (name: string, within = "td") => {
+  const address = new URL(icon(name, within).src);
   return {
     host: address.host,
     path: address.searchParams.get("path"),
@@ -2327,4 +2330,310 @@ test("on a scaled display icons are asked at double size", async () => {
   } finally {
     window.devicePixelRatio = ratio;
   }
+});
+
+// The grid view. These look at the tab in front.
+const gridKey = (user: ReturnType<typeof start>) => user.keyboard("{Control>}2{/Control}");
+const detailsKey = (user: ReturnType<typeof start>) => user.keyboard("{Control>}1{/Control}");
+const cells = () => [...screen.getByRole("tabpanel").querySelectorAll(".cell")];
+const cellName = (cell: Element) => cell.querySelector("input")?.value ?? cell.querySelector(".name")!.textContent;
+const cellNames = () => cells().map(cellName);
+const gridPicked = () => cells().filter((cell) => cell.classList.contains("selected")).map(cellName);
+const cell = (name: string) => cells().find((one) => cellName(one) === name)!;
+const filesList = () => front().getByLabelText("Files");
+const pressed = (name: string) => front().getByRole("button", { name }).getAttribute("aria-pressed");
+const LETTERS = ["a", "b", "c", "d", "e", "f", "g", "h"];
+const TEN = [...LETTERS.map((letter) => `${letter}.g`), "Docs", "notes.txt"];
+
+// The test page lays nothing out: the list is told its size, four cells wide
+// and six rows high.
+const fourAcross = () => {
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 416 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 });
+};
+afterEach(() => {
+  Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+  Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+});
+
+// The home folder as a grid: eight files ahead of Docs and notes.txt, so two
+// rows of four and a row of two. The first cell is selected.
+async function grid() {
+  outside = LETTERS.map((letter) => `${HOME}\\${letter}.g`);
+  fourAcross();
+  const user = start();
+  await screen.findByText("Docs");
+  await gridKey(user);
+  await waitFor(() => expect(cellNames()).toEqual(TEN));
+  return user;
+}
+
+test("Ctrl+2 shows the same entries as a grid, the same ones selected, the keyboard in the list", async () => {
+  outside = LETTERS.map((letter) => `${HOME}\\${letter}.g`);
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await gridKey(user);
+
+  await waitFor(() => expect(cellNames()).toEqual(TEN));
+  expect(gridPicked()).toEqual(["notes.txt"]);
+  expect(document.querySelector("table")).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("Ctrl+1 goes back to details", async () => {
+  const user = await grid();
+  await user.click(cell("c.g"));
+
+  await detailsKey(user);
+
+  await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+  expect(cells()).toEqual([]);
+  // The table starts at the selected row, and draws it a moment later.
+  await waitFor(() => expect(picked()).toEqual(["c.g"]));
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("the view keys are the digit keys, whatever the keyboard prints on them", async () => {
+  start();
+  await screen.findByText("Docs");
+
+  // A French keyboard: the key for 2 gives é, and digits only with Shift.
+  fireEvent.keyDown(window, { key: "é", code: "Digit2", ctrlKey: true });
+  await waitFor(() => expect(cellNames()).toEqual(["Docs", "notes.txt"]));
+
+  fireEvent.keyDown(window, { key: "&", code: "Digit1", ctrlKey: true });
+  await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+});
+
+test("the view buttons switch the view and show which is on", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  expect([pressed("Details"), pressed("Grid")]).toEqual(["true", "false"]);
+
+  await user.click(front().getByRole("button", { name: "Grid" }));
+
+  await waitFor(() => expect(cellNames()).toEqual(["Docs", "notes.txt"]));
+  expect([pressed("Details"), pressed("Grid")]).toEqual(["false", "true"]);
+  expect(document.activeElement).toBe(filesList());
+
+  await user.click(front().getByRole("button", { name: "Details" }));
+
+  await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+  expect([pressed("Details"), pressed("Grid")]).toEqual(["true", "false"]);
+});
+
+test("in the grid Right and Left move one cell, Right at a row's end goes to the next row", async () => {
+  const user = await grid();
+  expect(gridPicked()).toEqual(["a.g"]);
+
+  await user.keyboard("{ArrowRight}");
+  expect(gridPicked()).toEqual(["b.g"]);
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(gridPicked()).toEqual(["d.g"]);
+  await user.keyboard("{ArrowRight}");
+  expect(gridPicked()).toEqual(["e.g"]);
+  await user.keyboard("{ArrowLeft}");
+  expect(gridPicked()).toEqual(["d.g"]);
+  // Nowhere to go before the first cell, or after the last.
+  await user.click(cell("a.g"));
+  await user.keyboard("{ArrowLeft}");
+  expect(gridPicked()).toEqual(["a.g"]);
+  await user.click(cell("notes.txt"));
+  await user.keyboard("{ArrowRight}");
+  expect(gridPicked()).toEqual(["notes.txt"]);
+});
+
+test("in the grid Down and Up move one row, and stay put where there is no row", async () => {
+  const user = await grid();
+
+  await user.keyboard("{ArrowDown}");
+  expect(gridPicked()).toEqual(["e.g"]);
+  await user.keyboard("{ArrowDown}");
+  expect(gridPicked()).toEqual(["Docs"]);
+  await user.keyboard("{ArrowDown}");
+  expect(gridPicked()).toEqual(["Docs"]);
+  await user.keyboard("{ArrowUp}{ArrowUp}");
+  expect(gridPicked()).toEqual(["a.g"]);
+  await user.keyboard("{ArrowUp}");
+  expect(gridPicked()).toEqual(["a.g"]);
+  // The last row is short: under h there is no cell, so the last one it is.
+  await user.click(cell("h.g"));
+  await user.keyboard("{ArrowDown}");
+  expect(gridPicked()).toEqual(["notes.txt"]);
+});
+
+test("in the grid Shift with an arrow extends the selection", async () => {
+  const user = await grid();
+  await user.click(cell("c.g"));
+
+  await user.keyboard("{Shift>}{ArrowRight}{ArrowRight}{/Shift}");
+  expect(gridPicked()).toEqual(["c.g", "d.g", "e.g"]);
+  await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+  expect(gridPicked()).toEqual(["c.g", "d.g", "e.g", "f.g", "g.g", "h.g", "Docs"]);
+});
+
+test("in the grid a cell is opened by double-click and by Enter", async () => {
+  const user = await grid();
+  await user.click(cell("notes.txt"));
+
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${HOME}\\notes.txt`]));
+
+  await user.dblClick(cell("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+});
+
+test("in the grid F2 renames in place", async () => {
+  const user = await grid();
+  await user.click(cell("notes.txt"));
+
+  await user.keyboard("{F2}");
+  expect(cell("notes.txt").querySelector("input")).toBe(field());
+  await user.clear(field());
+  await user.keyboard("todo.txt{Enter}");
+
+  await waitFor(() => expect(cellNames()).toContain("todo.txt"));
+  expect(calls).toContainEqual(["rename", [`${HOME}\\notes.txt`, "todo.txt"]]);
+  await waitFor(() => expect(gridPicked()).toEqual(["todo.txt"]));
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("in the grid Delete removes the selected cells", async () => {
+  const user = await grid();
+  await user.click(cell("Docs"));
+  await clickWith(user, "Control", "notes.txt");
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(cellNames()).toEqual(TEN.slice(0, 8)));
+  expect(calls).toContainEqual(["delete", [`${HOME}\\Docs`, `${HOME}\\notes.txt`]]);
+});
+
+test("in the grid Ctrl+C copies the selected cells", async () => {
+  const user = await grid();
+  await user.click(cell("a.g"));
+  await clickWith(user, "Control", "c.g");
+
+  await user.keyboard("{Control>}c{/Control}");
+
+  await waitFor(() => expect(calls).toContainEqual(["copy", [[`${HOME}\\a.g`, `${HOME}\\c.g`], false]]));
+});
+
+test("in the grid Ctrl+Shift+C sends the selected cell to the other pane", async () => {
+  const user = await twoPanes();
+  await user.click(paneList("Left"));
+  await gridKey(user);
+  await waitFor(() => expect(paneFront("Left").getByLabelText("Files").querySelectorAll(".cell")).toHaveLength(2));
+  await user.click(paneFront("Left").getByText("notes.txt"));
+
+  await sendKey(user, "c");
+
+  await waitFor(() => expect(sent).toEqual([[[`${HOME}\\notes.txt`], `${HOME}\\Docs`, false]]));
+  // The other pane keeps its own view.
+  expect(paneFront("Right").getByLabelText("Files").classList.contains("grid")).toBe(false);
+});
+
+test("a tab stays a grid when it opens another folder", async () => {
+  const user = await grid();
+
+  await user.dblClick(cell("Docs"));
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(filesList().classList.contains("grid")).toBe(true);
+  expect(pressed("Grid")).toBe("true");
+});
+
+test("another tab keeps its own view", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await waitFor(() => expect(tabNames()).toEqual(["me", "me"]));
+
+  await gridKey(user);
+  await waitFor(() => expect(cellNames()).toEqual(["Docs", "notes.txt"]));
+  await user.click(screen.getAllByRole("tab")[0]);
+
+  await waitFor(() => expect(frontTab()).toBe(0));
+  expect(filesList().classList.contains("grid")).toBe(false);
+  expect(front().getByText("notes.txt").closest("td")).not.toBeNull();
+  await user.click(screen.getAllByRole("tab")[1]);
+  await waitFor(() => expect(filesList().classList.contains("grid")).toBe(true));
+});
+
+test("a new tab opened from a grid tab starts as a grid", async () => {
+  const user = await grid();
+
+  await newTab(user);
+
+  await waitFor(() => expect(frontTab()).toBe(1));
+  await waitFor(() => expect(cellNames()).toEqual(TEN));
+  expect(pressed("Grid")).toBe("true");
+});
+
+test("search hits show in the grid", async () => {
+  const user = await grid();
+
+  await user.type(front().getByLabelText("Search"), "tri");
+
+  await waitFor(() => expect(cellNames()).toEqual(["tri-a.txt", "tri-b.txt", "tri-c.txt"]));
+  // Where each hit is: said on hover, the cell has no room for it.
+  expect(cell("tri-b.txt").getAttribute("title")).toBe(`${HOME}\\tri-b.txt`);
+  expect(asks("tri-a.txt", ".cell").host).toBe("icon.localhost");
+});
+
+test("a folder of 100,000 files in the grid has only the cells in view in the page", async () => {
+  const BIG = "C:\\big";
+  disk[BIG] = {
+    path: BIG,
+    parent: "C:\\",
+    entries: Array.from({ length: 100_000 }, (_, at) => file(`f${at}.big`, `${BIG}\\f${at}.big`)),
+  };
+  try {
+    const user = await grid();
+
+    await user.clear(front().getByLabelText("Address"));
+    await user.type(front().getByLabelText("Address"), "C:\\big{Enter}");
+
+    await waitFor(() => expect(cellNames()[0]).toBe("f0.big"));
+    expect(cells().length).toBeLessThan(100);
+    // Six rows fit: the seventh is scrolled to, by one row and no more.
+    await user.click(cell("f0.big"));
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(filesList().scrollTop).toBe(0);
+    await user.keyboard("{ArrowDown}");
+    expect(filesList().scrollTop).toBe(100);
+    await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
+    expect(filesList().scrollTop).toBe(0);
+  } finally {
+    delete disk[BIG];
+  }
+});
+
+test("grid icons are asked at 48 pixels, 96 on a scaled display", async () => {
+  await grid();
+  expect(asks("Docs", ".cell")).toEqual({ host: "icon.localhost", path: `${HOME}\\Docs`, size: "48" });
+  expect(icon("Docs", ".cell").width).toBe(48);
+  cleanup();
+
+  const ratio = window.devicePixelRatio;
+  window.devicePixelRatio = 2;
+  try {
+    await grid();
+    expect(asks("Docs", ".cell").size).toBe("96");
+    expect(icon("Docs", ".cell").width).toBe(48);
+  } finally {
+    window.devicePixelRatio = ratio;
+  }
+});
+
+test("an empty folder says so in the grid", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await screen.findByText("This folder is empty");
+
+  await gridKey(user);
+
+  await waitFor(() => expect(filesList().classList.contains("grid")).toBe(true));
+  expect(screen.getByText("This folder is empty")).toBeTruthy();
 });

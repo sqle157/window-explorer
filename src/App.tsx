@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { TableVirtuoso, type TableComponents, type TableVirtuosoHandle } from "react-virtuoso";
+import {
+  TableVirtuoso,
+  VirtuosoGrid,
+  type GridComponents,
+  type TableComponents,
+  type TableVirtuosoHandle,
+} from "react-virtuoso";
 import "./App.css";
 
 type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number };
 type Listing = { path: string; parent: string | null; entries: Entry[] };
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
+/// How a tab shows its entries.
+type View = "details" | "grid";
+// A grid cell, in pixels. One size for all: the arrow keys count cells from
+// it, and so does bringing a cell into view.
+const CELL = { width: 104, height: 100 };
 // Types whose files each carry their own icon; the rest share their type's.
 const OWN_ICON = new Set(["exe", "lnk", "ico", "cur", "ani", "scr", "url", "msi", "appref-ms"]);
 // For each type, the file whose icon stands for it: the first one seen.
@@ -34,11 +45,11 @@ function iconPath(entry: Entry) {
   return entry.path;
 }
 
-/** The address of the entry's icon in the core's `icon` scheme; the plain one if it could not be had. */
-function iconOf(entry: Entry) {
+/** The address of the entry's icon in the core's `icon` scheme, drawn `side` pixels wide; the plain one if it could not be had. */
+function iconOf(entry: Entry, side: number) {
   const path = iconPath(entry);
   if (noIcon.has(path)) return PLAIN_ICON;
-  return `http://icon.localhost/?path=${encodeURIComponent(path)}&size=${window.devicePixelRatio > 1 ? 32 : 16}`;
+  return `http://icon.localhost/?path=${encodeURIComponent(path)}&size=${window.devicePixelRatio > 1 ? side * 2 : side}`;
 }
 
 type RowContext = {
@@ -46,6 +57,7 @@ type RowContext = {
   select: (index: number, how?: How) => void;
   open: (entry: Entry) => void;
   searching: boolean;
+  empty: boolean;
 };
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
@@ -78,6 +90,12 @@ const components: TableComponents<Entry, RowContext> = {
   ),
 };
 
+const gridComponents: GridComponents<RowContext> = {
+  // The grid has no placeholder of its own for nothing to show.
+  Header: ({ context }) =>
+    context?.empty ? <div className="empty">{context.searching ? "No results" : "This folder is empty"}</div> : null,
+};
+
 /// The folder above `path`, going by its text alone; null above a drive.
 function above(path: string): string | null {
   const trimmed = path.replace(/\\+$/, "");
@@ -98,6 +116,8 @@ function Tab({
   other,
   onSwitch,
   onPath,
+  mode,
+  onMode,
 }: {
   id: number;
   pane: number;
@@ -109,6 +129,9 @@ function Tab({
   /// Moves the keyboard to the other pane, when there is one.
   onSwitch?: () => void;
   onPath: (path: string) => void;
+  /// How it shows its entries; the pane keeps that for each tab.
+  mode: View;
+  onMode: (mode: View) => void;
 }) {
   const live = useRef(active);
   live.current = active;
@@ -147,6 +170,41 @@ function Tab({
   const shownReading = useRef(0);
   const table = useRef<TableVirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
+
+  // The view as it is now, for code that resumes after waiting: the list may
+  // have been swapped for the other one meanwhile.
+  const shownAs = useRef(mode);
+  shownAs.current = mode;
+
+  /// How many cells the grid has in a row; one in details.
+  function across() {
+    const list = scroller.current;
+    if (shownAs.current !== "grid" || !list) return 1;
+    // The cells' own width where it is laid out: a width with a fraction of
+    // a pixel is rounded up in `clientWidth`, to a cell that does not fit.
+    const width = list.querySelector(".cells")?.getBoundingClientRect().width || list.clientWidth;
+    return Math.max(1, Math.floor(width / CELL.width));
+  }
+
+  /// Scrolls just far enough for row `index` to be in view.
+  function reveal(index: number) {
+    if (shownAs.current === "details") return table.current?.scrollIntoView({ index });
+    const list = scroller.current;
+    if (!list) return;
+    const top = Math.floor(index / across()) * CELL.height;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + CELL.height > list.scrollTop + list.clientHeight) list.scrollTop = top + CELL.height - list.clientHeight;
+  }
+
+  // Another view: its list takes the keyboard the old one had. Not at the
+  // start, when nothing has changed yet. (It starts at the selected entry by
+  // `initialTopMostItemIndex`: a list just made has no size to scroll in yet.)
+  const drawn = useRef(mode);
+  useEffect(() => {
+    if (mode === drawn.current) return;
+    drawn.current = mode;
+    if (live.current) scroller.current?.focus();
+  }, [mode]);
 
   /// Opens a folder. True once it is the one shown. `quiet`: a failure is
   /// not shown, because the caller goes on to try another folder.
@@ -316,7 +374,7 @@ function Tab({
       if (wanted !== undefined) {
         setSelected(wanted);
         view.current = { ...view.current, selected: wanted, picked: null };
-        table.current?.scrollIntoView({ index: wanted });
+        reveal(wanted);
         return true;
       }
       if (late) return true;
@@ -556,14 +614,27 @@ function Tab({
       setCursor(cursor);
       setPicked({ anchor: cursor, rows: next });
     } else setSelected(row);
-    table.current?.scrollIntoView({ index: row });
+    reveal(row);
+  }
+
+  /// Moves the keyboard `by` rows of the list: one cell along, or a row of
+  /// the grid up or down. Where there is nothing that way it stays; under a
+  /// last row that is short, it goes to the last cell.
+  function move(by: number, shift: boolean) {
+    const last = entries.length - 1;
+    const rowOf = (index: number) => Math.floor(index / Math.abs(by));
+    let to = selected + by;
+    if (to < 0 || to > last) to = to > last && rowOf(selected) < rowOf(last) ? last : selected;
+    select(to, { shift });
   }
 
   function onKeyDown(e: React.KeyboardEvent) {
     // Enter and F2 act on one entry, whatever else is selected with it.
     const entry = rows.has(selected) ? entries[selected] : undefined;
-    if (e.key === "ArrowDown") select(selected + 1, { shift: e.shiftKey });
-    else if (e.key === "ArrowUp") select(selected - 1, { shift: e.shiftKey });
+    if (e.key === "ArrowDown") move(across(), e.shiftKey);
+    else if (e.key === "ArrowUp") move(-across(), e.shiftKey);
+    else if (e.key === "ArrowRight" && mode === "grid") move(1, e.shiftKey);
+    else if (e.key === "ArrowLeft" && mode === "grid") move(-1, e.shiftKey);
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a")
       setPicked({ anchor: picked?.anchor ?? selected, rows: new Set(entries.keys()) });
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") copy(false);
@@ -583,6 +654,53 @@ function Tab({
     else return;
     e.preventDefault();
   }
+
+  const context: RowContext = { rows, select, open, searching: results !== null, empty: entries.length === 0 };
+  /// The entry's icon, `side` pixels wide.
+  const icon = (entry: Entry, side: number) => (
+    <img
+      className="icon"
+      alt=""
+      width={side}
+      height={side}
+      draggable={false}
+      src={iconOf(entry, side)}
+      onError={(e) => {
+        const asked = new URL(e.currentTarget.src).searchParams.get("path");
+        if (asked === null) return; // The plain icon itself.
+        noIcon.add(asked);
+        e.currentTarget.src = PLAIN_ICON;
+      }}
+    />
+  );
+  /// The entry's name, or the field it is being renamed in.
+  const label = (entry: Entry) =>
+    renaming?.path === entry.path ? (
+      <input
+        aria-label="New name"
+        className="rename"
+        autoFocus
+        spellCheck={false}
+        value={renaming.text}
+        onChange={(e) => setRenaming({ path: entry.path, text: e.target.value })}
+        onFocus={(e) => {
+          // As Explorer does: a file's extension is left out of the selection.
+          const dot = entry.isDir ? -1 : entry.name.lastIndexOf(".");
+          e.target.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+        }}
+        onBlur={() => setRenaming(null)}
+        // Nothing typed, clicked or double-clicked here is meant for the list.
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") rename(entry, e.currentTarget);
+          else if (e.key === "Escape") stopRenaming();
+        }}
+      />
+    ) : (
+      entry.name
+    );
 
   return (
     <section role="tabpanel" hidden={!active} onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
@@ -615,6 +733,14 @@ function Tab({
           onChange={(e) => setQuery(e.target.value)}
           spellCheck={false}
         />
+        <div role="group" aria-label="View" className="views">
+          <button type="button" aria-pressed={mode === "details"} title="Details (Ctrl+1)" onClick={() => onMode("details")}>
+            Details
+          </button>
+          <button type="button" aria-pressed={mode === "grid"} title="Grid (Ctrl+2)" onClick={() => onMode("grid")}>
+            Grid
+          </button>
+        </div>
       </div>
       {error && (
         <p role="alert" className="error">
@@ -626,6 +752,34 @@ function Tab({
           {busy ? "Searching…" : notes.join(". ")}
         </p>
       )}
+      {mode === "grid" ? (
+        <VirtuosoGrid
+          scrollerRef={(element) => (scroller.current = element as HTMLElement | null)}
+          className="files grid"
+          aria-label="Files"
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          initialTopMostItemIndex={selected}
+          style={{ "--cell-width": `${CELL.width}px`, "--cell-height": `${CELL.height}px` } as React.CSSProperties}
+          data={entries}
+          context={context}
+          components={gridComponents}
+          listClassName="cells"
+          itemClassName="slot"
+          itemContent={(index, entry) => (
+            <div
+              className={rows.has(index) ? "cell selected" : "cell"}
+              // Where a hit is: the cell has no room for it.
+              title={results ? entry.path : undefined}
+              onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
+              onDoubleClick={() => open(entry)}
+            >
+              {icon(entry, 48)}
+              <span className={entry.isDir ? "name dir" : "name"}>{label(entry)}</span>
+            </div>
+          )}
+        />
+      ) : (
       <TableVirtuoso
         ref={table}
         scrollerRef={(element) => (scroller.current = element as HTMLElement | null)}
@@ -633,8 +787,9 @@ function Tab({
         aria-label="Files"
         tabIndex={0}
         onKeyDown={onKeyDown}
+        initialTopMostItemIndex={selected}
         data={entries}
-        context={{ rows, select, open, searching: results !== null }}
+        context={context}
         components={components}
         fixedHeaderContent={() => (
           <tr>
@@ -646,46 +801,8 @@ function Tab({
         itemContent={(_, entry) => (
           <>
             <td className={entry.isDir ? "name dir" : "name"}>
-              <img
-                className="icon"
-                alt=""
-                width={16}
-                height={16}
-                draggable={false}
-                src={iconOf(entry)}
-                onError={(e) => {
-                  const asked = new URL(e.currentTarget.src).searchParams.get("path");
-                  if (asked === null) return; // The plain icon itself.
-                  noIcon.add(asked);
-                  e.currentTarget.src = PLAIN_ICON;
-                }}
-              />
-              {renaming?.path === entry.path ? (
-                <input
-                  aria-label="New name"
-                  className="rename"
-                  autoFocus
-                  spellCheck={false}
-                  value={renaming.text}
-                  onChange={(e) => setRenaming({ path: entry.path, text: e.target.value })}
-                  onFocus={(e) => {
-                    // As Explorer does: a file's extension is left out of the selection.
-                    const dot = entry.isDir ? -1 : entry.name.lastIndexOf(".");
-                    e.target.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
-                  }}
-                  onBlur={() => setRenaming(null)}
-                  // Nothing typed, clicked or double-clicked here is meant for the list.
-                  onClick={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    e.stopPropagation();
-                    if (e.key === "Enter") rename(entry, e.currentTarget);
-                    else if (e.key === "Escape") stopRenaming();
-                  }}
-                />
-              ) : (
-                entry.name
-              )}
+              {icon(entry, 16)}
+              {label(entry)}
               {results && <span className="where">{entry.path}</span>}
             </td>
             <td>{entry.modifiedMs ? dateFormat.format(entry.modifiedMs) : ""}</td>
@@ -693,11 +810,12 @@ function Tab({
           </>
         )}
       />
+      )}
     </section>
   );
 }
 
-type Open = { id: number; start: string | null; path: string | null };
+type Open = { id: number; start: string | null; path: string | null; view: View };
 /// A pane as the session keeps it: each tab's folder, and the tab in front.
 type Kept = { tabs: (string | null)[]; front: number };
 type Session = { split: boolean; active: number; panes: Kept[] };
@@ -747,19 +865,26 @@ function Pane({
   onSplit?: () => void;
 }) {
   const [tabs, setTabs] = useState<Open[]>(() =>
-    (first?.tabs ?? [start]).map((start) => ({ id: ids.current++, start, path: null })),
+    (first?.tabs ?? [start]).map((start): Open => ({ id: ids.current++, start, path: null, view: "details" })),
   );
   const [front, setFront] = useState(() => tabs[first?.front ?? 0].id);
   const panels = useRef<HTMLDivElement>(null);
 
-  /// A new tab at the end, on the folder the tab in front is in.
+  /// A new tab at the end, on the folder the tab in front is in and in its view.
   function add() {
     const id = ids.current++;
     // From the list as it will be, not as last drawn: a tab may just have
     // reported its folder.
-    setTabs((all) => [...all, { id, start: all.find((tab) => tab.id === front)?.path ?? null, path: null }]);
+    setTabs((all) => {
+      const from = all.find((tab) => tab.id === front);
+      return [...all, { id, start: from?.path ?? null, path: null, view: from?.view ?? "details" }];
+    });
     setFront(id);
   }
+
+  /// Shows a tab's entries another way.
+  const show = (id: number, view: View) =>
+    setTabs((all) => all.map((tab) => (tab.id === id ? { ...tab, view } : tab)));
 
   /// Closes a tab. The tab after the one in front takes its place, or the one
   /// before; the last tab closed closes the pane, or leaves a fresh one on the
@@ -770,7 +895,7 @@ function Pane({
     if (rest.length === 0) {
       if (onEmpty) return onEmpty();
       const fresh = ids.current++;
-      setTabs([{ id: fresh, start: null, path: null }]);
+      setTabs([{ id: fresh, start: null, path: null, view: "details" }]);
       setFront(fresh);
       return;
     }
@@ -784,8 +909,8 @@ function Pane({
     setFront(tabs[(at + by + tabs.length) % tabs.length].id);
   }
 
-  const keys = useRef({ add, close, step, front, active });
-  keys.current = { add, close, step, front, active };
+  const keys = useRef({ add, close, step, show, front, active });
+  keys.current = { add, close, step, show, front, active };
   useEffect(() => {
     // On the window, before anything else sees the key: they work from the
     // text fields too. Only the pane with the keyboard answers.
@@ -795,6 +920,10 @@ function Pane({
       if (key === "t" && !e.shiftKey) keys.current.add();
       else if (key === "w" && !e.shiftKey) keys.current.close(keys.current.front);
       else if (key === "tab") keys.current.step(e.shiftKey ? -1 : 1);
+      // By the key's place, not what it prints: on some keyboards the digit
+      // row gives digits only with Shift.
+      else if (/^(Digit|Numpad)1$/.test(e.code) && !e.shiftKey) keys.current.show(keys.current.front, "details");
+      else if (/^(Digit|Numpad)2$/.test(e.code) && !e.shiftKey) keys.current.show(keys.current.front, "grid");
       else return;
       e.preventDefault();
     };
@@ -865,6 +994,8 @@ function Pane({
             other={other}
             onSwitch={onSwitch}
             onPath={(path) => setTabs((all) => all.map((one) => (one.id === tab.id ? { ...one, path } : one)))}
+            mode={tab.view}
+            onMode={(view) => show(tab.id, view)}
           />
         ))}
       </div>

@@ -206,6 +206,69 @@ main {
   font: inherit;
 }
 
+/* The grid: cells of one size, as many to a row as fit. */
+.files.grid .cells {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  user-select: none;
+}
+
+.files.grid .slot {
+  width: var(--cell-width);
+  height: var(--cell-height);
+}
+
+.files .cell {
+  box-sizing: border-box;
+  height: 100%;
+  padding: 8px 4px 0;
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  cursor: default;
+  overflow: hidden;
+}
+
+.files .cell:hover {
+  background: var(--hover);
+}
+
+.files .cell.selected {
+  background: var(--selected);
+}
+
+.files .cell .icon {
+  margin: 0;
+  flex: none;
+}
+
+/* Two lines of the name, then cut. */
+.files .cell .name {
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.files .cell .name:has(input) {
+  display: block;
+  width: 100%;
+}
+
+.bar .views {
+  display: flex;
+}
+
+.bar .views button[aria-pressed="true"] {
+  background: var(--selected);
+}
+
 /* One pane, or two side by side in equal halves. */
 main > .pane {
   flex: 1;
