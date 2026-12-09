@@ -8,6 +8,39 @@ type Entry = { name: string; path: string; isDir: boolean; size: number; modifie
 type Listing = { path: string; parent: string | null; entries: Entry[] };
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
+// Types whose files each carry their own icon; the rest share their type's.
+const OWN_ICON = new Set(["exe", "lnk", "ico", "cur", "ani", "scr", "url", "msi", "appref-ms"]);
+// For each type, the file whose icon stands for it: the first one seen.
+const standIns = new Map<string, string>();
+// Files whose icon could not be had: not asked for again, nor to stand for a
+// type. ponytail: until the app closes, like a picture the core keeps.
+const noIcon = new Set<string>();
+// Shown when the shell has no icon to give: a blank sheet.
+const PLAIN_ICON =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9z" fill="#fff" stroke="#8a8a8a"/></svg>',
+  );
+
+/** The path whose icon the entry shows: its own, or its type's stand-in. */
+function iconPath(entry: Entry) {
+  const dot = entry.name.lastIndexOf(".");
+  // `.gitignore` is all extension, as Windows has it.
+  const type = dot >= 0 ? entry.name.slice(dot + 1).toLowerCase() : "";
+  if (entry.isDir || OWN_ICON.has(type)) return entry.path;
+  const standIn = standIns.get(type);
+  if (standIn && !noIcon.has(standIn)) return standIn;
+  if (!noIcon.has(entry.path)) standIns.set(type, entry.path);
+  return entry.path;
+}
+
+/** The address of the entry's icon in the core's `icon` scheme; the plain one if it could not be had. */
+function iconOf(entry: Entry) {
+  const path = iconPath(entry);
+  if (noIcon.has(path)) return PLAIN_ICON;
+  return `http://icon.localhost/?path=${encodeURIComponent(path)}&size=${window.devicePixelRatio > 1 ? 32 : 16}`;
+}
+
 type RowContext = {
   rows: ReadonlySet<number>;
   select: (index: number, how?: How) => void;
@@ -613,6 +646,20 @@ function Tab({
         itemContent={(_, entry) => (
           <>
             <td className={entry.isDir ? "name dir" : "name"}>
+              <img
+                className="icon"
+                alt=""
+                width={16}
+                height={16}
+                draggable={false}
+                src={iconOf(entry)}
+                onError={(e) => {
+                  const asked = new URL(e.currentTarget.src).searchParams.get("path");
+                  if (asked === null) return; // The plain icon itself.
+                  noIcon.add(asked);
+                  e.currentTarget.src = PLAIN_ICON;
+                }}
+              />
               {renaming?.path === entry.path ? (
                 <input
                   aria-label="New name"

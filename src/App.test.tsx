@@ -896,11 +896,12 @@ test("search results arriving end a rename begun in the folder", async () => {
   expect(screen.queryByLabelText("New name")).toBeNull();
 });
 
+// A row's name: the text in its name cell, past the icon.
+const named = (td: Element) => [...td.childNodes].find((node) => node.nodeType === Node.TEXT_NODE)?.textContent;
+
 // The names of the selected rows, top to bottom.
 const picked = () =>
-  [...document.querySelectorAll("tr.selected td.name")].map(
-    (td) => td.querySelector("input")?.value ?? td.firstChild?.textContent,
-  );
+  [...document.querySelectorAll("tr.selected td.name")].map((td) => td.querySelector("input")?.value ?? named(td));
 
 async function clickWith(user: ReturnType<typeof start>, key: "Control" | "Shift", name: string) {
   await user.keyboard(`{${key}>}`);
@@ -1420,7 +1421,7 @@ const frontTab = () => screen.getAllByRole("tab").findIndex((tab) => tab.getAttr
 const front = () => within(screen.getByRole("tabpanel"));
 const frontAddress = () => (front().getByLabelText("Address") as HTMLInputElement).value;
 const frontPicked = () =>
-  [...screen.getByRole("tabpanel").querySelectorAll("tr.selected td.name")].map((td) => td.firstChild?.textContent);
+  [...screen.getByRole("tabpanel").querySelectorAll("tr.selected td.name")].map(named);
 const newTab = (user: ReturnType<typeof start>) => user.keyboard("{Control>}t{/Control}");
 
 // Three tabs: the home folder, Docs, and C:\ in front.
@@ -2199,4 +2200,131 @@ test("a second pane opened again after a restored one starts afresh", async () =
   await splitKey(user);
 
   await waitFor(() => expect(paneTabs("Right")).toEqual(["me"]));
+});
+
+// The picture in the row of that name, and what it asks the core for.
+const icon = (name: string) => screen.getByText(name).closest("td")!.querySelector("img.icon") as HTMLImageElement;
+const asks = (name: string) => {
+  const address = new URL(icon(name).src);
+  return {
+    host: address.host,
+    path: address.searchParams.get("path"),
+    size: address.searchParams.get("size"),
+  };
+};
+
+test("each row has its icon, a folder by its own path", async () => {
+  start();
+
+  await screen.findByText("Docs");
+
+  expect(asks("Docs")).toEqual({ host: "icon.localhost", path: `${HOME}\\Docs`, size: "16" });
+  expect(asks("notes.txt").host).toBe("icon.localhost");
+  // Decoration: the name beside it says what the row is.
+  expect(icon("notes.txt").alt).toBe("");
+});
+
+test("files of the same type share one icon address", async () => {
+  outside = [`${HOME}\\one.same`, `${HOME}\\TWO.SAME`, `${HOME}\\other.kind`];
+  start();
+
+  await screen.findByText("one.same");
+
+  expect(asks("one.same").path).toBe(`${HOME}\\one.same`);
+  expect(icon("TWO.SAME").src).toBe(icon("one.same").src);
+  expect(icon("other.kind").src).not.toBe(icon("one.same").src);
+});
+
+test("a program and a shortcut are asked by their own path", async () => {
+  outside = ["a.exe", "b.EXE", "c.lnk", "d.lnk"].map((name) => `${HOME}\\${name}`);
+  start();
+
+  await screen.findByText("a.exe");
+
+  for (const name of ["a.exe", "b.EXE", "c.lnk", "d.lnk"]) expect(asks(name).path).toBe(`${HOME}\\${name}`);
+});
+
+test("search hits have icons", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "doc");
+
+  await waitFor(() => expect(queries).toContain("doc"));
+  await waitFor(() => expect(screen.queryByText("notes.txt")).toBeNull());
+  expect(asks("Docs").path).toBe(`${HOME}\\Docs`);
+});
+
+test("an icon that fails to load becomes the plain file icon", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  fireEvent.error(icon("notes.txt"));
+
+  expect(icon("notes.txt").src).toMatch(/^data:image\/svg/);
+  // The row is as it was: named, selected, and the keys still move from it.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(picked()).toEqual(["notes.txt"]);
+  await user.keyboard("{ArrowUp}");
+  expect(picked()).toEqual(["Docs"]);
+});
+
+test("after a type's icon failed, the next file of that type stands in for it", async () => {
+  outside = [`${HOME}\\first.failing`];
+  const user = start();
+  await screen.findByText("first.failing");
+  expect(asks("first.failing").path).toBe(`${HOME}\\first.failing`);
+
+  fireEvent.error(icon("first.failing"));
+  outside = [`${HOME}\\first.failing`, `${HOME}\\second.failing`];
+  await user.keyboard("{F5}");
+
+  await screen.findByText("second.failing");
+  expect(asks("second.failing").path).toBe(`${HOME}\\second.failing`);
+  // Its row drawn afresh: the one that failed is not asked for again.
+  await user.dblClick(screen.getByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await screen.findByText("first.failing");
+  // It shows its type's icon now: the one that works.
+  expect(asks("first.failing").path).toBe(`${HOME}\\second.failing`);
+  expect(asks("second.failing").path).toBe(`${HOME}\\second.failing`);
+});
+
+test("an icon that failed is not asked for again when its row is drawn afresh", async () => {
+  outside = [`${HOME}\\broken.exe`];
+  const user = start();
+  await screen.findByText("broken.exe");
+  fireEvent.error(icon("broken.exe"));
+
+  await user.dblClick(screen.getByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  await user.click(screen.getByRole("button", { name: "Back" }));
+
+  await screen.findByText("broken.exe");
+  expect(icon("broken.exe").src).toMatch(/^data:image\/svg/);
+});
+
+test("a name that is all extension has its own type's icon", async () => {
+  outside = [`${HOME}\\LICENSE`, `${HOME}\\.gitignore`];
+  start();
+
+  await screen.findByText(".gitignore");
+
+  expect(asks(".gitignore").path).toBe(`${HOME}\\.gitignore`);
+});
+
+test("on a scaled display icons are asked at double size", async () => {
+  const ratio = window.devicePixelRatio;
+  window.devicePixelRatio = 2;
+  try {
+    start();
+
+    await screen.findByText("Docs");
+
+    expect(asks("Docs").size).toBe("32");
+    expect(icon("Docs").width).toBe(16);
+  } finally {
+    window.devicePixelRatio = ratio;
+  }
 });

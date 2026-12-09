@@ -118,6 +118,11 @@ main {
   border-bottom: 1px solid var(--line);
 }
 
+.files .icon {
+  margin-right: 6px;
+  vertical-align: -3px;
+}
+
 .files .where {
   margin-left: 10px;
   font-weight: 400;
