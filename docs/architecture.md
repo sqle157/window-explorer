@@ -648,8 +648,8 @@ Everything else (the grid's cell size, the keys, how columns scroll) is decided 
 |---|---|---|---|
 | 1 | Shell icons in the details view | — | done |
 | 2 | Grid view | 1 | done |
-| 3 | Thumbnails in the grid | 1, 2 | next |
-| 4 | The view is kept in the session | 2 | |
+| 3 | Thumbnails in the grid | 1, 2 | done |
+| 4 | The view is kept in the session | 2 | next |
 | 5 | Miller columns | 1 | |
 | 6 | Hidden and system entries | — | |
 
@@ -687,7 +687,7 @@ Slice 1 comes first because it carries the unknown: how long the shell takes to 
 
 Each row, and each search hit, has its 16 px Windows icon before the name. `<img src="http://icon.localhost/?path=…&size=16">` → the `icon` URI scheme registered in the core → `icons::asked` (the address) → `Icons::get` (the cache) → `icons::shell` (`IShellItemImageFactory::GetImage`, icon only, on a blocking thread) → PNG.
 
-What the scheme serves: an icon of a full, plain path (the rule of `fileops::ordinary`) at 16 or 32 px (48 and 96 since slice 2). Anything else is answered 400, a path the shell has no icon for 404. Nothing in capabilities changed.
+What the scheme serves: an icon of a full, plain path (the rule of `fileops::ordinary`) at 16 or 32 px (48 and 96 since slice 2; 192, and a thumbnail in place of the icon, since slice 3). Anything else is answered 400, a path the shell has no icon for 404. Nothing in capabilities changed.
 
 Asked once, in three places:
 - The page: ordinary files of one type share one address, that of the first such file seen. Folders and `.exe .lnk .ico .cur .ani .scr .url .msi .appref-ms` are asked by their own path. A stand-in whose icon failed is replaced by the next file of its type to be drawn.
@@ -713,7 +713,7 @@ Ctrl+2, or the Grid button beside the search box, shows the tab's entries as a g
 
 - **Where the view lives:** in `Pane`, per tab, beside the tab's folder (`Open.view`), handed to `Tab` as `mode`. A new tab takes the view of the tab it was opened from. It is not kept over a restart yet (slice 4).
 - **Drawing:** `VirtuosoGrid` (react-virtuoso, as the table), so only the cells in view are in the page: 42 for a folder of 100,000 files in an 800 × 600 window.
-- **Cells are one size**, 104 × 100 px (`CELL`). The arrow keys count cells in a row as list width ÷ cell width, read when a key is pressed; bringing a cell into view is arithmetic on the same numbers. Up and Down stay put where there is no row; under a short last row Down goes to the last cell. Trade-off: no size slider, names cut after two lines.
+- **Cells are one size**, 104 × 100 px (`CELL`; 120 × 148 px since slice 3). The arrow keys count cells in a row as list width ÷ cell width, read when a key is pressed; bringing a cell into view is arithmetic on the same numbers. Up and Down stay put where there is no row; under a short last row Down goes to the last cell. Trade-off: no size slider, names cut after two lines.
 - **Keys** Ctrl+1 and Ctrl+2 are taken on the window by the active pane, like the tab keys, so they work from the address and search boxes. They are matched by the key's place (`Digit1`, `Numpad1`), not by what it prints: on a French keyboard the digit row gives digits only with Shift. Pressed while a name is being edited, they drop the edit, as clicking away does.
 - **Switching** makes a new list, which starts at the selected entry (`initialTopMostItemIndex`); scrolling a list that has just been made does nothing, as it has no size yet.
 - **Icons:** the `icon` scheme serves 48 and 96 px too (`icons::SIZES`); nothing else about it changed.
@@ -722,6 +722,30 @@ Ctrl+2, or the Grid button beside the search box, shows the tab's entries as a g
 Measured (debug build, 120 Hz display, 100,000 files): scrolling the grid one row a frame and the whole list in 300 frames, 8.3 ms median, 8.4–8.5 ms 95th, 8.6 ms worst in both, as in details. The re-plan trigger (median over 16 ms) did not fire.
 
 Checked in the running app: the look (screenshot), arrow keys against the real layout across a row boundary, rename and delete done on disk, search hits as cells, a new tab from a grid tab, Ctrl+1 on one tab leaving the other, a selection 117 rows down still in view after Ctrl+2 and after Ctrl+1, twelve Down presses in the 100,000-file folder keeping the selected cell in view.
+
+### Slice 3: thumbnails in the grid (2026-12-09)
+
+In the grid a picture, a video or a PDF shows what is in it. Grid pictures are 96 px now (they were 48), in cells of 120 × 148 px (the picture and two full lines of name): 6 to a row in an 800 px window.
+
+- **Thumbnail, else icon:** `icons::shell(path, size, thumbnail)` asks `IShellItemImageFactory::GetImage` for the thumbnail only, fitted within the size, and for the icon where Windows has none. So a type without a thumbnail, and a picture that cannot be read, come back as their icon rather than as an error. The two are asked for apart because their pixels differ: an icon's colours come multiplied by alpha, a thumbnail's do not (a test with a half see-through picture showed it).
+- **The address:** `http://icon.localhost/?path=…&size=96&thumb=1&v=<modified time>`. `thumb=1` asks for the thumbnail; `v` is ignored by the core and makes a changed file a new address, so the page does not show the old picture. Sizes served: 16, 32, 48, 96, 192.
+- **What the scheme may now show the page:** a small picture of the content of any file at a full plain path. Nothing else changed in what it serves, and nothing in capabilities.
+- **Not kept in the core:** a thumbnail is made on each request. Windows keeps its own thumbnail cache and the webview keeps the answer for ten minutes. Icons are kept as before.
+- **Which files are asked:** by type, in the page (`THUMBS` in `src/App.tsx`: common picture and video types and `pdf`). Every other file keeps sharing its type's icon. A type missing from the list shows its icon; adding one is one word.
+- **A pause before asking:** a cell (`Picture`) shows the type's icon and asks for its thumbnail 120 ms later (`THUMB_PAUSE`). A cell scrolled past is gone by then and has asked for nothing. There is no queue in the core and nothing to cancel.
+- **A thumbnail that fails** goes back to the icon and is not asked for again until the app closes or the file changes.
+- **A thumbnail with no alpha at all** (one of a format without transparency can come that way) is written as opaque, a black one included.
+- **Risk taken knowingly:** making a thumbnail runs the thumbnail handler Windows has for that type (codecs, some from other vendors) inside the app, as Explorer does inside itself. A broken handler can stall or crash the app when its folder is shown as a grid. The details view asks for no thumbnails.
+
+Measured (debug build, 120 Hz display, 800 × 600 window):
+
+- 600 small pictures: the first screen makes 23 requests for its 23 picture files. Scrolling the whole list in 300 frames (about a screen every 100 ms): 8.3 ms median frame, 8.5 ms worst, and 454 of the 578 pictures not yet seen were asked for. At that speed a cell lives about as long as the pause, so the pause saves little.
+- 300 pictures of 3000 × 2000 that Windows had never seen: the whole list in 60 frames asked for none. Then the list in 162 frames asked for 246; frames stayed at 8.3 ms median, 8.5 ms worst, during the scroll and while the thumbnails were being made, and all were answered within 3.4 s. The app held 109 MB and 198 threads afterwards (the pool of blocking threads grows with the burst).
+- The re-plan trigger (median frame over 16 ms, or the app stalling) did not fire.
+
+Checked in the running app: the look (screenshot: each picture its own colour and proportions, the folder and a text-in-a-png file their icons, no error line), a picture replaced on disk redrawn in its new colour without a key pressed, pictures at rest all with their thumbnail, the details view of the same folder making no thumbnail request.
+
+Not checked: videos and PDFs (they depend on what is installed), a thumbnail handler that hangs.
 
 ## Deferred
 
