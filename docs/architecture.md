@@ -649,8 +649,8 @@ Everything else (the grid's cell size, the keys, how columns scroll) is decided 
 | 1 | Shell icons in the details view | — | done |
 | 2 | Grid view | 1 | done |
 | 3 | Thumbnails in the grid | 1, 2 | done |
-| 4 | The view is kept in the session | 2 | next |
-| 5 | Miller columns | 1 | |
+| 4 | The view is kept in the session | 2 | done |
+| 5 | Miller columns | 1 | next |
 | 6 | Hidden and system entries | — | |
 
 Slice 1 comes first because it carries the unknown: how long the shell takes to hand over an icon, and whether a picture per row keeps a 100k-file folder scrolling as measured in assumption 8. It starts with that measurement. If a cold icon costs more than about 20 ms, or scrolling frames go over 16 ms, slices 1–3 are re-planned: icons by file type only, asked from the shell without touching the file, and thumbnails behind an explicit queue.
@@ -711,7 +711,7 @@ Not verified in the running app: an icon asked for a file removed in the same mo
 
 Ctrl+2, or the Grid button beside the search box, shows the tab's entries as a grid: a 48 px icon over each name, two lines of name. Ctrl+1 or Details goes back. The same entries, the same selection, the same file operations and search in both; only how they are drawn and how the arrows move differs.
 
-- **Where the view lives:** in `Pane`, per tab, beside the tab's folder (`Open.view`), handed to `Tab` as `mode`. A new tab takes the view of the tab it was opened from. It is not kept over a restart yet (slice 4).
+- **Where the view lives:** in `Pane`, per tab, beside the tab's folder (`Open.view`), handed to `Tab` as `mode`. A new tab takes the view of the tab it was opened from. It is kept over a restart since slice 4.
 - **Drawing:** `VirtuosoGrid` (react-virtuoso, as the table), so only the cells in view are in the page: 42 for a folder of 100,000 files in an 800 × 600 window.
 - **Cells are one size**, 104 × 100 px (`CELL`; 120 × 148 px since slice 3). The arrow keys count cells in a row as list width ÷ cell width, read when a key is pressed; bringing a cell into view is arithmetic on the same numbers. Up and Down stay put where there is no row; under a short last row Down goes to the last cell. Trade-off: no size slider, names cut after two lines.
 - **Keys** Ctrl+1 and Ctrl+2 are taken on the window by the active pane, like the tab keys, so they work from the address and search boxes. They are matched by the key's place (`Digit1`, `Numpad1`), not by what it prints: on a French keyboard the digit row gives digits only with Shift. Pressed while a name is being edited, they drop the edit, as clicking away does.
@@ -746,6 +746,16 @@ Measured (debug build, 120 Hz display, 800 × 600 window):
 Checked in the running app: the look (screenshot: each picture its own colour and proportions, the folder and a text-in-a-png file their icons, no error line), a picture replaced on disk redrawn in its new colour without a key pressed, pictures at rest all with their thumbnail, the details view of the same folder making no thumbnail request.
 
 Not checked: videos and PDFs (they depend on what is installed), a thumbnail handler that hangs.
+
+### Slice 4: the view is kept in the session (2026-12-09)
+
+A tab left as a grid is a grid after a restart. Switching a tab's view saves the session, as opening a folder does.
+
+- **The file:** each pane gains a list `views` beside `tabs`, one name per tab in the same order: `{"tabs":["C:\\Users",null],"views":["grid","details"],"front":0}`.
+- **The version stays 1.** `views` is optional when read (`#[serde(default)]` in `session::Pane`), so a file from before this slice loads as it did, every tab in details, and an older build reading a newer file skips the list. Trade-off: two lists that must stay in step, each kept so in one place (`kept` in `Pane` when saving, `sane` when loading), against a tab as an object, which would have needed a new version and dropped the sessions already on disk.
+- **The core keeps `views` as it comes and does not judge it** (`serde_json::Value`): a list of the wrong things, or not a list at all, still loads the tabs. The page judges, in `sane`: anything but `"grid"` is details. So a view this build does not know (a later build's, or a hand edit) costs that tab its view, not the session. A tab the loader drops takes its view with it.
+
+Checked in the running app: the session file written before this slice opened as before, in details, with no error; a grid tab and a details tab were written as `"views":["grid","details"]`; after the app was closed and started again both came back as left (cells in one, rows in the other).
 
 ## Deferred
 
