@@ -647,8 +647,8 @@ Everything else (the grid's cell size, the keys, how columns scroll) is decided 
 | # | Slice | Depends on | Status |
 |---|---|---|---|
 | 1 | Shell icons in the details view | — | done |
-| 2 | Grid view | 1 | next |
-| 3 | Thumbnails in the grid | 1, 2 | |
+| 2 | Grid view | 1 | done |
+| 3 | Thumbnails in the grid | 1, 2 | next |
 | 4 | The view is kept in the session | 2 | |
 | 5 | Miller columns | 1 | |
 | 6 | Hidden and system entries | — | |
@@ -687,7 +687,7 @@ Slice 1 comes first because it carries the unknown: how long the shell takes to 
 
 Each row, and each search hit, has its 16 px Windows icon before the name. `<img src="http://icon.localhost/?path=…&size=16">` → the `icon` URI scheme registered in the core → `icons::asked` (the address) → `Icons::get` (the cache) → `icons::shell` (`IShellItemImageFactory::GetImage`, icon only, on a blocking thread) → PNG.
 
-What the scheme serves: an icon of a full, plain path (the rule of `fileops::ordinary`) at 16 or 32 px. Anything else is answered 400, a path the shell has no icon for 404. Nothing in capabilities changed.
+What the scheme serves: an icon of a full, plain path (the rule of `fileops::ordinary`) at 16 or 32 px (48 and 96 since slice 2). Anything else is answered 400, a path the shell has no icon for 404. Nothing in capabilities changed.
 
 Asked once, in three places:
 - The page: ordinary files of one type share one address, that of the first such file seen. Folders and `.exe .lnk .ico .cur .ani .scr .url .msi .appref-ms` are asked by their own path. A stand-in whose icon failed is replaced by the next file of its type to be drawn.
@@ -706,6 +706,22 @@ Measured (debug build, 120 Hz display, the build before this slice and the one w
 `C:\Windows\System32` (about 4,800 entries, some 860 icons asked in one pass): 8.3 ms median, worst frame 17–25 ms in four runs. The one long frame a run sometimes has is there without icons too, so it is the machine and not this slice. The re-plan trigger (frames over 16 ms because of icons) did not fire: slices 2 and 3 go ahead as sliced. Assumption 8's release figure (8.3 ms median) was not re-measured in a release build.
 
 Not verified in the running app: an icon asked for a file removed in the same moment (the scheme's 404 and the page's fallback were each checked on their own).
+
+### Slice 2: grid view (2026-12-09)
+
+Ctrl+2, or the Grid button beside the search box, shows the tab's entries as a grid: a 48 px icon over each name, two lines of name. Ctrl+1 or Details goes back. The same entries, the same selection, the same file operations and search in both; only how they are drawn and how the arrows move differs.
+
+- **Where the view lives:** in `Pane`, per tab, beside the tab's folder (`Open.view`), handed to `Tab` as `mode`. A new tab takes the view of the tab it was opened from. It is not kept over a restart yet (slice 4).
+- **Drawing:** `VirtuosoGrid` (react-virtuoso, as the table), so only the cells in view are in the page: 42 for a folder of 100,000 files in an 800 × 600 window.
+- **Cells are one size**, 104 × 100 px (`CELL`). The arrow keys count cells in a row as list width ÷ cell width, read when a key is pressed; bringing a cell into view is arithmetic on the same numbers. Up and Down stay put where there is no row; under a short last row Down goes to the last cell. Trade-off: no size slider, names cut after two lines.
+- **Keys** Ctrl+1 and Ctrl+2 are taken on the window by the active pane, like the tab keys, so they work from the address and search boxes. They are matched by the key's place (`Digit1`, `Numpad1`), not by what it prints: on a French keyboard the digit row gives digits only with Shift. Pressed while a name is being edited, they drop the edit, as clicking away does.
+- **Switching** makes a new list, which starts at the selected entry (`initialTopMostItemIndex`); scrolling a list that has just been made does nothing, as it has no size yet.
+- **Icons:** the `icon` scheme serves 48 and 96 px too (`icons::SIZES`); nothing else about it changed.
+- A search hit's cell has its full path as its tooltip; the grid has no room for it.
+
+Measured (debug build, 120 Hz display, 100,000 files): scrolling the grid one row a frame and the whole list in 300 frames, 8.3 ms median, 8.4–8.5 ms 95th, 8.6 ms worst in both, as in details. The re-plan trigger (median over 16 ms) did not fire.
+
+Checked in the running app: the look (screenshot), arrow keys against the real layout across a row boundary, rename and delete done on disk, search hits as cells, a new tab from a grid tab, Ctrl+1 on one tab leaving the other, a selection 117 rows down still in view after Ctrl+2 and after Ctrl+1, twelve Down presses in the 100,000-file folder keeping the selected cell in view.
 
 ## Deferred
 
