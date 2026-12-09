@@ -26,6 +26,10 @@ pub struct Session {
     pub split: bool,
     /// The pane that had the keyboard.
     pub active: u32,
+    /// Whether hidden entries are listed. A file from before the
+    /// choice has none: they are not.
+    #[serde(default)]
+    pub hidden: bool,
     pub panes: Vec<Pane>,
 }
 
@@ -77,6 +81,7 @@ mod tests {
         Session {
             split: true,
             active: 1,
+            hidden: true,
             panes: vec![
                 Pane {
                     tabs: vec![Some("C:\\Users".into()), None],
@@ -106,7 +111,7 @@ mod tests {
         let session = load(&file).unwrap();
 
         let pane = Pane { tabs: vec![Some("C:\\Users".into()), None], views: serde_json::Value::Null, front: 1 };
-        assert_eq!(session, Session { split: false, active: 0, panes: vec![pane] });
+        assert_eq!(session, Session { split: false, active: 0, hidden: false, panes: vec![pane] });
     }
 
     #[test]
@@ -157,7 +162,7 @@ mod tests {
         let dir = scratch("replace");
         let file = dir.join("session.json");
         save(&file, &two_panes()).unwrap();
-        let one = Session { split: false, active: 0, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), front: 0 }] };
+        let one = Session { split: false, active: 0, hidden: false, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), front: 0 }] };
 
         save(&file, &one).unwrap();
 
