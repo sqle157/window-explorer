@@ -206,6 +206,54 @@ main {
   font: inherit;
 }
 
+/* Columns: the folders above, the tab's own and the selected folder's, side
+   by side, scrolled sideways as one. */
+.files.columns {
+  display: flex;
+  min-height: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.files .column {
+  flex: none;
+  width: var(--column-width);
+  border-right: 1px solid var(--line);
+}
+
+.files .column .row {
+  display: flex;
+  align-items: center;
+  padding: 4px 10px;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+}
+
+.files .column .row .icon {
+  flex: none;
+}
+
+.files .column .row .name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files .column .row:hover {
+  background: var(--hover);
+}
+
+/* The folder on the way to the tab's own: marked, less than a selection. */
+.files .column .row.on-way {
+  background: color-mix(in srgb, var(--selected) 45%, transparent);
+}
+
+.files .column .row.selected {
+  background: var(--selected);
+}
+
 /* The grid: cells of one size, as many to a row as fit. */
 .files.grid .cells {
   display: flex;

@@ -3,10 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   TableVirtuoso,
+  Virtuoso,
   VirtuosoGrid,
+  type Components,
   type GridComponents,
   type TableComponents,
   type TableVirtuosoHandle,
+  type VirtuosoHandle,
 } from "react-virtuoso";
 import "./App.css";
 
@@ -15,7 +18,14 @@ type Listing = { path: string; parent: string | null; entries: Entry[] };
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
 /// How a tab shows its entries.
-type View = "details" | "grid";
+type View = "details" | "grid" | "columns";
+// A column's width in the columns view, in pixels.
+const COLUMN = 220;
+// How long a folder is selected before its contents are listed beside it, in
+// ms: holding Down then lists only the folder stopped on.
+const NEXT_PAUSE = 150;
+/// The same path, as Windows has it: whatever the case of its letters.
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 // A grid cell, in pixels. One size for all: the arrow keys count cells from
 // it, and so does bringing a cell into view.
 // Room for the picture and two lines of the name.
@@ -117,6 +127,53 @@ function Picture({ entry }: { entry: Entry }) {
   );
 }
 
+/// The entry's icon, `side` pixels wide.
+const icon = (entry: Entry, side: number) => (
+  <img
+    className="icon"
+    alt=""
+    width={side}
+    height={side}
+    draggable={false}
+    src={iconOf(entry, side)}
+    onError={iconFailed}
+  />
+);
+
+/// A column beside the tab's own: a folder above it, with the entry on the
+/// way marked, or the selected folder's contents. For looking and clicking;
+/// the keyboard is never in it.
+function Column({
+  folder,
+  entries,
+  marked,
+  onPick,
+}: {
+  folder: string;
+  entries: Entry[];
+  /// The path of the entry on the way to the tab's folder, if it is below.
+  marked: string | null;
+  onPick: (entry: Entry) => void;
+}) {
+  const at = marked === null ? -1 : entries.findIndex((entry) => same(entry.path, marked));
+  return (
+    <Virtuoso
+      className="column"
+      // Out of Tab's way: the list around the columns is the one stop.
+      tabIndex={-1}
+      aria-label={folder}
+      data={entries}
+      initialTopMostItemIndex={Math.max(0, at)}
+      itemContent={(index, entry) => (
+        <div className={index === at ? "row on-way" : "row"} onClick={() => onPick(entry)}>
+          {icon(entry, 16)}
+          <span className={entry.isDir ? "name dir" : "name"}>{entry.name}</span>
+        </div>
+      )}
+    />
+  );
+}
+
 type RowContext = {
   rows: ReadonlySet<number>;
   select: (index: number, how?: How) => void;
@@ -159,6 +216,12 @@ const gridComponents: GridComponents<RowContext> = {
   // The grid has no placeholder of its own for nothing to show.
   Header: ({ context }) =>
     context?.empty ? <div className="empty">{context.searching ? "No results" : "This folder is empty"}</div> : null,
+};
+
+const columnComponents: Components<Entry, RowContext> = {
+  EmptyPlaceholder: ({ context }) => (
+    <div className="empty">{context?.searching ? "No results" : "This folder is empty"}</div>
+  ),
 };
 
 /// The folder above `path`, going by its text alone; null above a drive.
@@ -234,6 +297,8 @@ function Tab({
   const asked = useRef(0);
   const shownReading = useRef(0);
   const table = useRef<TableVirtuosoHandle>(null);
+  // The tab's own column, in the columns view.
+  const column = useRef<VirtuosoHandle>(null);
   const scroller = useRef<HTMLElement | null>(null);
 
   // The view as it is now, for code that resumes after waiting: the list may
@@ -254,6 +319,7 @@ function Tab({
   /// Scrolls just far enough for row `index` to be in view.
   function reveal(index: number) {
     if (shownAs.current === "details") return table.current?.scrollIntoView({ index });
+    if (shownAs.current === "columns") return column.current?.scrollIntoView({ index });
     const list = scroller.current;
     if (!list) return;
     const top = Math.floor(index / across()) * CELL.height;
@@ -264,6 +330,12 @@ function Tab({
   // Another view: its list takes the keyboard the old one had. Not at the
   // start, when nothing has changed yet. (It starts at the selected entry by
   // `initialTopMostItemIndex`: a list just made has no size to scroll in yet.)
+  // The columns' list is the one with the keyboard there. Set here, after the
+  // list it replaced has let go of `scroller`, which it does late.
+  const columnsList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (mode === "columns") scroller.current = columnsList.current;
+  });
   const drawn = useRef(mode);
   useEffect(() => {
     if (mode === drawn.current) return;
@@ -272,8 +344,9 @@ function Tab({
   }, [mode]);
 
   /// Opens a folder. True once it is the one shown. `quiet`: a failure is
-  /// not shown, because the caller goes on to try another folder.
-  async function go(path: string | null, remember = true, quiet = false): Promise<boolean> {
+  /// not shown, because the caller goes on to try another folder. `at`: the
+  /// path of the entry to select in it, where the first is not wanted.
+  async function go(path: string | null, remember = true, quiet = false, at?: string): Promise<boolean> {
     const request = ++latest.current;
     try {
       const next = await invoke<Listing>("list_dir", { path });
@@ -283,10 +356,13 @@ function Tab({
       setListing(next);
       // At once, not at the next draw: a fresh listing of the folder being
       // left may arrive in between, and must find it is no longer the open one.
-      view.current = { listing: next, selected: 0, picked: null };
+      const row = at === undefined ? 0 : Math.max(0, next.entries.findIndex((entry) => same(entry.path, at)));
+      view.current = { listing: next, selected: row, picked: null };
       setAddress(next.path);
-      setSelected(0);
+      setSelected(row);
       setError(null);
+      // Not a search being cleared: the row selected above is kept.
+      searched.current = "";
       setQuery("");
       setResults(null);
       setRenaming(null);
@@ -315,13 +391,19 @@ function Tab({
   }, []);
 
   const folder = listing?.path;
+  // The search as it was the last time round.
+  const searched = useRef("");
   useEffect(() => {
     const request = ++latestSearch.current;
     if (!folder) return;
+    const before = searched.current;
+    searched.current = query;
     if (!query.trim()) {
       setResults(null);
       setBusy(false);
-      setSelected(0);
+      // Back from results to the folder's own rows. A folder just opened has
+      // its row selected already, and not always the first.
+      if (before.trim()) setSelected(0);
       setError(null);
       // An empty search answers at once and makes the core drop the walk
       // still running for the one before it.
@@ -362,6 +444,56 @@ function Tab({
   useEffect(() => {
     setCursor((s) => Math.max(0, Math.min(s, entries.length - 1)));
   }, [entries.length]);
+  // The columns view: the folders above the tab's, from the drive down, and
+  // the folder selected alone in it, whose contents show next. Results have
+  // no folders beside them.
+  const columnsOn = mode === "columns" && !results;
+  const aboves: string[] = [];
+  if (columnsOn && folder) for (let path = above(folder); path; path = above(path)) aboves.unshift(path);
+  const lone = columnsOn && rows.size === 1 && rows.has(selected) ? entries[selected] : undefined;
+  const next = lone?.isDir ? lone.path : null;
+  // What those folders list, by path, while they are on screen; null for one
+  // that would not list, which is then left out.
+  // ponytail: the core watches the tab's folder only, so these are as they
+  // were when listed, until F5 or until they come on screen again.
+  const [beside, setBeside] = useState<ReadonlyMap<string, Entry[] | null>>(new Map());
+  const besideNow = useRef(beside);
+  besideNow.current = beside;
+  // Counts the times they were all asked for again, and the count at the last.
+  const [stale, setStale] = useState(0);
+  const listedAt = useRef(0);
+  const asking = useRef(new Set<string>());
+  const chain = aboves.join("\n");
+  useEffect(() => {
+    // Off screen they are forgotten, and listed afresh when they are back.
+    if (!columnsOn || !folder) return setBeside((all) => (all.size ? new Map() : all));
+    const wanted = new Set(next ? [...aboves, next] : aboves);
+    setBeside((all) => ([...all.keys()].every((path) => wanted.has(path)) ? all : new Map([...all].filter(([path]) => wanted.has(path)))));
+    const list = (path: string) => {
+      if (asking.current.has(path)) return;
+      asking.current.add(path);
+      invoke<Listing>("list_dir", { path })
+        .then(
+          (listing) => listing.entries,
+          () => null,
+        )
+        .then((listed) => {
+          asking.current.delete(path);
+          setBeside((all) => new Map(all).set(path, listed));
+        });
+    };
+    const again = listedAt.current !== stale;
+    listedAt.current = stale;
+    for (const path of aboves) if (again || !besideNow.current.has(path)) list(path);
+    if (!next) return;
+    const pause = setTimeout(() => list(next), NEXT_PAUSE);
+    return () => clearTimeout(pause);
+  }, [columnsOn, chain, next, stale]);
+  // The tab's column and the one after it are the last two: kept in view.
+  useEffect(() => {
+    if (mode === "columns" && scroller.current) scroller.current.scrollLeft = scroller.current.scrollWidth;
+  }, [mode, folder, beside, next]);
+
   const notes = [
     // Without the indexer the core walks the current folder instead of asking it.
     results?.folderOnly && "Showing matches under this folder only",
@@ -518,6 +650,8 @@ function Tab({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "F5" || !live.current) return;
       e.preventDefault();
+      // The columns beside the folder too: nothing else lists them again.
+      setStale((count) => count + 1);
       reload.current();
     };
     window.addEventListener("keydown", onKey);
@@ -700,6 +834,13 @@ function Tab({
     else if (e.key === "ArrowUp") move(-across(), e.shiftKey);
     else if (e.key === "ArrowRight" && mode === "grid") move(1, e.shiftKey);
     else if (e.key === "ArrowLeft" && mode === "grid") move(-1, e.shiftKey);
+    // Between columns: into the selected folder, or out to the one above,
+    // where the folder just left is the one selected.
+    else if (e.key === "ArrowRight" && columnsOn) {
+      if (entry?.isDir && rows.size === 1) go(entry.path);
+    } else if (e.key === "ArrowLeft" && columnsOn) {
+      if (listing?.parent) go(listing.parent, true, false, listing.path);
+    }
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a")
       setPicked({ anchor: picked?.anchor ?? selected, rows: new Set(entries.keys()) });
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") copy(false);
@@ -721,18 +862,6 @@ function Tab({
   }
 
   const context: RowContext = { rows, select, open, searching: results !== null, empty: entries.length === 0 };
-  /// The entry's icon, `side` pixels wide.
-  const icon = (entry: Entry, side: number) => (
-    <img
-      className="icon"
-      alt=""
-      width={side}
-      height={side}
-      draggable={false}
-      src={iconOf(entry, side)}
-      onError={iconFailed}
-    />
-  );
   /// The entry's name, or the field it is being renamed in.
   const label = (entry: Entry) =>
     renaming?.path === entry.path ? (
@@ -800,6 +929,9 @@ function Tab({
           <button type="button" aria-pressed={mode === "grid"} title="Grid (Ctrl+2)" onClick={() => onMode("grid")}>
             Grid
           </button>
+          <button type="button" aria-pressed={mode === "columns"} title="Columns (Ctrl+3)" onClick={() => onMode("columns")}>
+            Columns
+          </button>
         </div>
       </div>
       {error && (
@@ -839,6 +971,71 @@ function Tab({
             </div>
           )}
         />
+      ) : mode === "columns" ? (
+        <div
+          ref={columnsList}
+          className="files columns"
+          role="group"
+          aria-label="Files"
+          tabIndex={0}
+          onKeyDown={onKeyDown}
+          // A click lands on a column's own scroller: the keyboard belongs to
+          // the list, which outlives the columns. A rename field keeps it.
+          onFocus={(e) => {
+            if (e.target !== e.currentTarget && !(e.target instanceof HTMLInputElement)) e.currentTarget.focus();
+          }}
+          style={{ "--column-width": `${COLUMN}px` } as React.CSSProperties}
+        >
+          {aboves.map((path, at) => {
+            const listed = beside.get(path);
+            const marked = aboves[at + 1] ?? folder ?? null;
+            return (
+              listed && (
+                <Column
+                  // Made afresh when the way down changes, to start at the marked entry.
+                  key={`${path}|${marked}`}
+                  folder={path}
+                  entries={listed}
+                  marked={marked}
+                  onPick={(entry) => go(path, true, false, entry.path)}
+                />
+              )
+            );
+          })}
+          {/* Made afresh for each folder, so that it starts at the selected entry. */}
+          <Virtuoso
+            key={results ? "" : folder}
+            ref={column}
+            className="column own"
+            tabIndex={-1}
+            aria-label={results ? "Search results" : folder}
+            initialTopMostItemIndex={selected}
+            data={entries}
+            context={context}
+            components={columnComponents}
+            itemContent={(index, entry) => (
+              <div
+                className={rows.has(index) ? "row selected" : "row"}
+                // Where a hit is: the column has no room for it.
+                title={results ? entry.path : undefined}
+                onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
+                onDoubleClick={() => open(entry)}
+              >
+                {icon(entry, 16)}
+                <span className={entry.isDir ? "name dir" : "name"}>{label(entry)}</span>
+              </div>
+            )}
+          />
+          {next && beside.get(next) && (
+            <Column
+              key={next}
+              folder={next}
+              entries={beside.get(next)!}
+              marked={null}
+              onPick={(entry) => go(next, true, false, entry.path)}
+            />
+          )}
+        </div>
       ) : (
       <TableVirtuoso
         ref={table}
@@ -987,6 +1184,7 @@ function Pane({
       // row gives digits only with Shift.
       else if (/^(Digit|Numpad)1$/.test(e.code) && !e.shiftKey) keys.current.show(keys.current.front, "details");
       else if (/^(Digit|Numpad)2$/.test(e.code) && !e.shiftKey) keys.current.show(keys.current.front, "grid");
+      else if (/^(Digit|Numpad)3$/.test(e.code) && !e.shiftKey) keys.current.show(keys.current.front, "columns");
       else return;
       e.preventDefault();
     };
@@ -1080,7 +1278,10 @@ function sane(raw: unknown): Session | null {
       // of a later build's) is no reason to lose the tab: both are details.
       const views: unknown[] = Array.isArray(pane?.views) ? pane.views : [];
       const kept = (Array.isArray(pane?.tabs) ? pane.tabs : [])
-        .map((tab: unknown, at: number) => ({ tab, view: views[at] === "grid" ? ("grid" as const) : ("details" as const) }))
+        .map((tab: unknown, at: number) => {
+          const view = views[at];
+          return { tab, view: view === "grid" || view === "columns" ? (view as View) : ("details" as const) };
+        })
         .filter((one): one is { tab: string | null; view: View } => one.tab === null || typeof one.tab === "string");
       const tabs = kept.map((one) => one.tab);
       return {

@@ -2503,6 +2503,9 @@ test("the view keys are the digit keys, whatever the keyboard prints on them", a
 
   fireEvent.keyDown(window, { key: "&", code: "Digit1", ctrlKey: true });
   await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+
+  fireEvent.keyDown(window, { key: '"', code: "Digit3", ctrlKey: true });
+  await waitFor(() => expect(document.querySelector(".files.columns")).not.toBeNull());
 });
 
 test("the view buttons switch the view and show which is on", async () => {
@@ -2520,6 +2523,12 @@ test("the view buttons switch the view and show which is on", async () => {
 
   await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
   expect([pressed("Details"), pressed("Grid")]).toEqual(["true", "false"]);
+
+  await user.click(front().getByRole("button", { name: "Columns" }));
+
+  await waitFor(() => expect(document.querySelector(".files.columns")).not.toBeNull());
+  expect([pressed("Details"), pressed("Grid"), pressed("Columns")]).toEqual(["false", "false", "true"]);
+  expect(document.activeElement).toBe(filesList());
 });
 
 test("in the grid Right and Left move one cell, Right at a row's end goes to the next row", async () => {
@@ -2864,4 +2873,369 @@ test("an empty folder says so in the grid", async () => {
 
   await waitFor(() => expect(filesList().classList.contains("grid")).toBe(true));
   expect(screen.getByText("This folder is empty")).toBeTruthy();
+});
+
+// The columns view. These look at the tab in front.
+const columnsKey = (user: ReturnType<typeof start>) => user.keyboard("{Control>}3{/Control}");
+const cols = () => [...screen.getByRole("tabpanel").querySelectorAll(".column")];
+const rowName = (row: Element) => row.querySelector("input")?.value ?? row.querySelector(".name")!.textContent;
+const colRows = (col: Element) => [...col.querySelectorAll(".row")];
+// Each column, left to right: the folder it shows and the names in it.
+const shownCols = () => cols().map((col) => [col.getAttribute("aria-label"), colRows(col).map(rowName)]);
+const colOf = (folder: string) => cols().find((col) => col.getAttribute("aria-label") === folder);
+// The column with the keyboard: the tab's folder.
+const own = () => screen.getByRole("tabpanel").querySelector(".column.own")!;
+const colPicked = () => colRows(own()).filter((row) => row.classList.contains("selected")).map(rowName);
+const onWay = (folder: string) => colOf(folder)?.querySelector(".row.on-way .name")?.textContent;
+const colRow = (folder: string, name: string) => colRows(colOf(folder)!).find((row) => rowName(row) === name)!;
+// Longer than the pause before a selected folder's contents are asked for.
+const stopped = () => new Promise((done) => setTimeout(done, 350));
+
+// The home folder in columns. Docs, its first entry, is selected.
+async function columns() {
+  const user = start();
+  await screen.findByText("Docs");
+  await columnsKey(user);
+  await waitFor(() => expect(colOf(HOME)).toBeDefined());
+  return user;
+}
+
+test("Ctrl+3 shows the folder as a column, the same entries selected, the keyboard in the list", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  await columnsKey(user);
+
+  await waitFor(() => expect(colOf(HOME)).toBeDefined());
+  // The column starts at the selected entry.
+  await waitFor(() => expect(colPicked()).toEqual(["notes.txt"]));
+  expect(own()).toBe(colOf(HOME));
+  expect(document.querySelector("table")).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+  expect(pressed("Columns")).toBe("true");
+  expect(address()).toBe(HOME);
+
+  await detailsKey(user);
+  await waitFor(() => expect(document.querySelector("table")).not.toBeNull());
+  expect(cols()).toEqual([]);
+  await waitFor(() => expect(picked()).toEqual(["notes.txt"]));
+});
+
+test("the folders above are columns to the left, the one on the way marked", async () => {
+  const user = await columns();
+  // A file: nothing shows after the folder's own column.
+  await user.keyboard("{ArrowDown}");
+
+  await waitFor(() =>
+    expect(shownCols()).toEqual([
+      ["C:\\", ["Users"]],
+      ["C:\\Users", ["me"]],
+      [HOME, ["Docs", "notes.txt"]],
+    ]),
+  );
+  expect(onWay("C:\\")).toBe("Users");
+  expect(onWay("C:\\Users")).toBe("me");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a selected folder shows its contents as the next column", async () => {
+  outside = [`${HOME}\\Docs\\inner.txt`];
+  const user = await columns();
+
+  await waitFor(() => expect(shownCols()[3]).toEqual([`${HOME}\\Docs`, ["inner.txt"]]));
+  // It is for looking: the keyboard and the address stay with the folder.
+  expect(own()).toBe(colOf(HOME));
+  expect(address()).toBe(HOME);
+
+  // A file has nothing to show.
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(colOf(`${HOME}\\Docs`)).toBeUndefined());
+
+  // Nor do several entries.
+  await user.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expect(colPicked()).toEqual(["Docs", "notes.txt"]);
+  await stopped();
+  expect(colOf(`${HOME}\\Docs`)).toBeUndefined();
+
+  // Ctrl+click takes the file out again: the folder is alone, as Right sees it.
+  await user.keyboard("{Control>}");
+  await user.click(colRow(HOME, "notes.txt"));
+  await user.keyboard("{/Control}");
+  expect(colPicked()).toEqual(["Docs"]);
+  await waitFor(() => expect(colOf(`${HOME}\\Docs`)).toBeDefined());
+});
+
+test("Right goes into the selected folder", async () => {
+  outside = [`${HOME}\\Docs\\inner.txt`];
+  made = [`${HOME}\\Docs\\Deep`];
+  const user = await columns();
+
+  await user.keyboard("{ArrowRight}");
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(own()).toBe(colOf(`${HOME}\\Docs`));
+  expect(colRows(own()).map(rowName)).toEqual(["inner.txt", "Deep"]);
+  expect(colPicked()).toEqual(["inner.txt"]);
+  expect(document.activeElement).toBe(filesList());
+  // The folder just left is a column to the left now, Docs marked in it.
+  await waitFor(() => expect(onWay(HOME)).toBe("Docs"));
+
+  // On a file there is nowhere to go.
+  await user.keyboard("{ArrowRight}");
+  await stopped();
+  expect(address()).toBe(`${HOME}\\Docs`);
+  expect(colPicked()).toEqual(["inner.txt"]);
+});
+
+test("Left goes to the folder above with the folder just left selected", async () => {
+  made = ["C:\\Users\\aaa"];
+  const user = await columns();
+  await user.keyboard("{ArrowDown}");
+
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+  await waitFor(() => expect(colPicked()).toEqual(["me"]));
+  expect(own()).toBe(colOf("C:\\Users"));
+  expect(document.activeElement).toBe(filesList());
+
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(address()).toBe("C:\\"));
+  await waitFor(() => expect(colPicked()).toEqual(["Users"]));
+
+  // A drive has nothing above it.
+  await user.keyboard("{ArrowLeft}");
+  await stopped();
+  expect(address()).toBe("C:\\");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Up and Down move in the keyboard's column and Shift extends", async () => {
+  const user = await columns();
+  expect(colPicked()).toEqual(["Docs"]);
+
+  await user.keyboard("{ArrowDown}");
+  expect(colPicked()).toEqual(["notes.txt"]);
+  await user.keyboard("{ArrowDown}");
+  expect(colPicked()).toEqual(["notes.txt"]);
+  await user.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expect(colPicked()).toEqual(["Docs", "notes.txt"]);
+  await user.keyboard("{ArrowUp}");
+  expect(colPicked()).toEqual(["Docs"]);
+  expect(address()).toBe(HOME);
+});
+
+test("clicking an entry in another column gives that column the keyboard", async () => {
+  made = ["C:\\Users\\aaa"];
+  const user = await columns();
+  await waitFor(() => expect(colOf("C:\\")).toBeDefined());
+
+  // One to the left.
+  await user.click(colRow("C:\\", "Users"));
+  await waitFor(() => expect(address()).toBe("C:\\"));
+  await waitFor(() => expect(colPicked()).toEqual(["Users"]));
+  expect(own()).toBe(colOf("C:\\"));
+  expect(document.activeElement).toBe(filesList());
+
+  // The one to the right: the selected folder's contents.
+  await waitFor(() => expect(colOf("C:\\Users")).toBeDefined());
+  await user.click(colRow("C:\\Users", "me"));
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+  await waitFor(() => expect(colPicked()).toEqual(["me"]));
+  expect(own()).toBe(colOf("C:\\Users"));
+});
+
+test("Delete, rename and Enter act on the keyboard's column", async () => {
+  const user = await columns();
+  await user.keyboard("{ArrowDown}");
+
+  await user.keyboard("{F2}");
+  const field = front().getByLabelText("New name") as HTMLInputElement;
+  expect(own().contains(field)).toBe(true);
+  await user.clear(field);
+  await user.type(field, "todo.txt{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["rename", [`${HOME}\\notes.txt`, "todo.txt"]]));
+  await waitFor(() => expect(colPicked()).toEqual(["todo.txt"]));
+  expect(document.activeElement).toBe(filesList());
+
+  await user.keyboard("{Delete}");
+  await waitFor(() => expect(calls).toContainEqual(["delete", [`${HOME}\\todo.txt`]]));
+
+  await user.keyboard("{ArrowUp}");
+  await waitFor(() => expect(colPicked()).toEqual(["Docs"]));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(own()).toBe(colOf(`${HOME}\\Docs`));
+});
+
+test("an empty folder says so in its column", async () => {
+  const user = await columns();
+
+  await user.keyboard("{ArrowRight}");
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(within(own() as HTMLElement).getByText("This folder is empty")).toBeTruthy();
+});
+
+test("search hits show as one column, and the columns come back when it is cleared", async () => {
+  const user = await columns();
+  await waitFor(() => expect(colOf("C:\\")).toBeDefined());
+
+  await user.type(front().getByLabelText("Search"), "tri");
+
+  await waitFor(() => expect(colRows(own()).map(rowName)).toEqual(["tri-a.txt", "tri-b.txt", "tri-c.txt"]));
+  expect(cols()).toHaveLength(1);
+  expect(colRows(own())[0].getAttribute("title")).toBe(`${HOME}\\tri-a.txt`);
+  // Left and Right have no columns to go between.
+  await user.click(colRows(own())[1]);
+  await user.keyboard("{ArrowLeft}");
+  await stopped();
+  expect(address()).toBe(HOME);
+  expect(colPicked()).toEqual(["tri-b.txt"]);
+
+  await user.clear(front().getByLabelText("Search"));
+
+  await waitFor(() => expect(cols().length).toBeGreaterThanOrEqual(3));
+  expect(colRows(own()).map(rowName)).toEqual(["Docs", "notes.txt"]);
+});
+
+test("a tab stays in columns when it opens another folder, and a new tab starts in columns", async () => {
+  const user = await columns();
+
+  await user.dblClick(colRow(HOME, "Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  expect(own()).toBe(colOf(`${HOME}\\Docs`));
+
+  await newTab(user);
+
+  await waitFor(() => expect(tabNames()).toEqual(["Docs", "Docs"]));
+  await waitFor(() => expect(colOf(`${HOME}\\Docs`)).toBeDefined());
+  expect(pressed("Columns")).toBe("true");
+});
+
+test("a tab in columns is saved and comes back in columns", async () => {
+  await columns();
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME], 0, ["columns"])));
+  cleanup();
+
+  session = onePane([HOME], 0, ["columns"]);
+  start();
+
+  await waitFor(() => expect(colOf(HOME)).toBeDefined());
+  expect(pressed("Columns")).toBe("true");
+});
+
+test("a folder above that cannot be listed is left out, with no error", async () => {
+  gone = ["C:\\Users"];
+  const user = await columns();
+  await user.keyboard("{ArrowDown}");
+
+  await waitFor(() => expect(colOf("C:\\")).toBeDefined());
+  await stopped();
+
+  expect(shownCols().map(([folder]) => folder)).toEqual(["C:\\", HOME]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("F5 lists the other columns again", async () => {
+  const user = await columns();
+  await waitFor(() => expect(colOf("C:\\Users")).toBeDefined());
+  outside.push("C:\\Users\\arrived.txt");
+
+  await user.keyboard("{F5}");
+
+  await waitFor(() => expect(colRows(colOf("C:\\Users")!).map(rowName)).toEqual(["arrived.txt", "me"]));
+  expect(onWay("C:\\Users")).toBe("me");
+});
+
+test("a folder of 100,000 files as a column has only the rows in view in the page", async () => {
+  const BIG = "C:\\big";
+  disk[BIG] = {
+    path: BIG,
+    parent: "C:\\",
+    entries: Array.from({ length: 100_000 }, (_, at) => file(`f${at}.big`, `${BIG}\\f${at}.big`)),
+  };
+  try {
+    const user = await columns();
+
+    await user.clear(front().getByLabelText("Address"));
+    await user.type(front().getByLabelText("Address"), "C:\\big{Enter}");
+
+    await waitFor(() => expect(own()).toBe(colOf(BIG)));
+    expect(rowName(colRows(own())[0])).toBe("f0.big");
+    expect(colRows(own()).length).toBeLessThan(100);
+    // The far end is a key away all the same.
+    await user.click(colRows(own())[0]);
+    await user.keyboard("{Control>}a{/Control}");
+    expect(colPicked().length).toBe(colRows(own()).length);
+  } finally {
+    delete disk[BIG];
+  }
+});
+
+test("a folder passed over quickly is not listed", async () => {
+  made = [`${HOME}\\One`, `${HOME}\\Two`];
+  const user = await columns();
+  const listed = (name: string) => calls.filter(([cmd, path]) => cmd === "list_dir" && path === `${HOME}\\${name}`).length;
+  // One is selected and stayed on: its contents are asked for.
+  await waitFor(() => expect(listed("One")).toBe(1));
+
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(colPicked()).toEqual(["Docs"]);
+
+  await waitFor(() => expect(listed("Docs")).toBe(1));
+  await stopped();
+  expect(listed("Two")).toBe(0);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a click in another column while a search is still running selects the entry clicked", async () => {
+  made = ["C:\\Users\\aaa"];
+  const user = await columns();
+  await waitFor(() => expect(colOf("C:\\Users")).toBeDefined());
+  let release = () => {};
+  slow["tri"] = new Promise((r) => (release = r));
+  await user.type(front().getByLabelText("Search"), "tri");
+  await waitFor(() => expect(queries).toContain("tri"));
+
+  await user.click(colRow("C:\\Users", "me"));
+
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+  await stopped();
+  expect(colPicked()).toEqual(["me"]);
+  release();
+});
+
+test("Tab leaves the columns", async () => {
+  const user = await columns();
+  await waitFor(() => expect(colOf("C:\\Users")).toBeDefined());
+  expect(document.activeElement).toBe(filesList());
+
+  await user.tab();
+
+  expect(filesList().contains(document.activeElement)).toBe(false);
+});
+
+test("a change in the folder does not list the folders above again", async () => {
+  await columns();
+  const listed = () => calls.filter(([cmd, path]) => cmd === "list_dir" && path === "C:\\Users").length;
+  await waitFor(() => expect(listed()).toBe(1));
+  outside.push(`${HOME}\\arrived.txt`);
+
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(colRows(own()).map(rowName)).toContain("arrived.txt"));
+  await stopped();
+  expect(listed()).toBe(1);
+});
+
+test("the columns are listed again after a search", async () => {
+  const user = await columns();
+  await waitFor(() => expect(colOf("C:\\Users")).toBeDefined());
+  await user.type(front().getByLabelText("Search"), "tri");
+  await waitFor(() => expect(cols()).toHaveLength(1));
+  outside.push("C:\\Users\\arrived.txt");
+
+  await user.clear(front().getByLabelText("Search"));
+
+  await waitFor(() => expect(colRows(colOf("C:\\Users")!).map(rowName)).toEqual(["arrived.txt", "me"]));
 });
