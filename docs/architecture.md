@@ -646,8 +646,8 @@ Everything else (the grid's cell size, the keys, how columns scroll) is decided 
 
 | # | Slice | Depends on | Status |
 |---|---|---|---|
-| 1 | Shell icons in the details view | — | next |
-| 2 | Grid view | 1 | |
+| 1 | Shell icons in the details view | — | done |
+| 2 | Grid view | 1 | next |
 | 3 | Thumbnails in the grid | 1, 2 | |
 | 4 | The view is kept in the session | 2 | |
 | 5 | Miller columns | 1 | |
@@ -682,6 +682,30 @@ Slice 1 comes first because it carries the unknown: how long the shell takes to 
 - **4. The view is kept in the session** — decision 3: each tab's view saved beside its folder and restored at start; a session without views, or with a view this build does not know, opens in details.
 - **5. Miller columns** — Ctrl+3: the folder as a column, a selected folder opening as the next column to the right; Left and Right move between columns, the address shows the deepest folder, and file operations act on the column with the keyboard. Likely two `/implement`s: moving through columns, then operations and search in them.
 - **6. Hidden and system entries** — the listing says which entries are hidden or system; they are left out by default and Ctrl+H shows them, dimmed; the choice is kept with the session.
+
+### Slice 1: shell icons in the details view (2026-12-09)
+
+Each row, and each search hit, has its 16 px Windows icon before the name. `<img src="http://icon.localhost/?path=…&size=16">` → the `icon` URI scheme registered in the core → `icons::asked` (the address) → `Icons::get` (the cache) → `icons::shell` (`IShellItemImageFactory::GetImage`, icon only, on a blocking thread) → PNG.
+
+What the scheme serves: an icon of a full, plain path (the rule of `fileops::ordinary`) at 16 or 32 px. Anything else is answered 400, a path the shell has no icon for 404. Nothing in capabilities changed.
+
+Asked once, in three places:
+- The page: ordinary files of one type share one address, that of the first such file seen. Folders and `.exe .lnk .ico .cur .ani .scr .url .msi .appref-ms` are asked by their own path. A stand-in whose icon failed is replaced by the next file of its type to be drawn.
+- The webview: answers carry `Cache-Control: private, max-age=600`. Without it a scroll through 100,000 files of five types sent 400–900 requests; with it 0–90.
+- The core: up to 2,000 pictures by path and size, emptied when full. Each picture has its own lock while it is made, so a burst of requests for one picture makes it once (the page was seen sending some 80 at once for five addresses) and a file the shell is slow over, as on a share that has gone away, holds up no other icon.
+
+Consequences: an icon changed on disk shows after a restart, and up to ten minutes later than that if the webview still holds it. A failed icon shows a plain sheet built into the page and is not asked for again until the app restarts; an ordinary file then takes the icon of another file of its type. A name that is all extension (`.gitignore`) is of that type, as Windows has it.
+
+Measured (debug build, 120 Hz display, the build before this slice and the one with it started in turn, three rounds, 300 frames each):
+
+| Scrolling 100,000 files of five types | Median frame | 95th | Runs with a frame over 33 ms |
+|---|---|---|---|
+| Without icons | 8.3 ms | 8.4–25 ms | 3 of 6 (117–175 ms, once each) |
+| With icons | 8.3 ms | 8.4–17 ms | 3 of 6 (142–183 ms, once each) |
+
+`C:\Windows\System32` (about 4,800 entries, some 860 icons asked in one pass): 8.3 ms median, worst frame 17–25 ms in four runs. The one long frame a run sometimes has is there without icons too, so it is the machine and not this slice. The re-plan trigger (frames over 16 ms because of icons) did not fire: slices 2 and 3 go ahead as sliced. Assumption 8's release figure (8.3 ms median) was not re-measured in a release build.
+
+Not verified in the running app: an icon asked for a file removed in the same moment (the scheme's 404 and the page's fallback were each checked on their own).
 
 ## Deferred
 
