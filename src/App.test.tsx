@@ -78,6 +78,9 @@ let session: unknown;
 let sessionFails: string | null;
 // Each session `session_save` was given, in order.
 let savedSessions: unknown[];
+// Paths Windows marks hidden: `list_dir` leaves them out unless asked for
+// them, and then flags them.
+let secret: string[];
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -105,6 +108,7 @@ beforeEach(() => {
   session = null;
   sessionFails = null;
   savedSessions = [];
+  secret = [];
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
@@ -191,7 +195,8 @@ beforeEach(() => {
     const here = path ?? HOME;
     const arrived = pastedInto.includes(here) ? [file("pasted.txt", `${here}\\pasted.txt`)] : [];
     const others = outside.filter((o) => parentOf(o) === here).map((o) => ({ ...file(baseName(o), o), modifiedMs: changed[o] ?? 0 }));
-    return { ...listing, entries: [...others, ...fresh, ...shown, ...arrived] };
+    const all = [...others, ...fresh, ...shown, ...arrived].map((e) => ({ ...e, hidden: secret.includes(e.path) }));
+    return { ...listing, entries: (args as { hidden?: boolean }).hidden ? all : all.filter((e) => !e.hidden) };
     },
     { shouldMockEvents: true },
   );
@@ -2009,6 +2014,7 @@ const lastSaved = () => savedSessions[savedSessions.length - 1];
 const onePane = (tabs: unknown[], front = 0, views: unknown[] = tabs.map(() => "details")) => ({
   split: false,
   active: 0,
+  hidden: false,
   panes: [{ tabs, views, front }],
 });
 
@@ -2127,6 +2133,7 @@ test("splitting and closing the second pane save the session", async () => {
     expect(lastSaved()).toEqual({
       split: true,
       active: 1,
+      hidden: false,
       panes: [
         { tabs: [HOME], views: ["details"], front: 0 },
         { tabs: [HOME], views: ["details"], front: 0 },
@@ -3238,4 +3245,229 @@ test("the columns are listed again after a search", async () => {
   await user.clear(front().getByLabelText("Search"));
 
   await waitFor(() => expect(colRows(colOf("C:\\Users")!).map(rowName)).toEqual(["arrived.txt", "me"]));
+});
+
+// Hidden and system entries. `desktop.ini` is one, first in the home folder.
+const SECRET = `${HOME}\\desktop.ini`;
+const hiddenKey = (user: ReturnType<typeof start>) => user.keyboard("{Control>}h{/Control}");
+// The names shown dimmed in the tab in front, whatever its view.
+const faint = () =>
+  [...screen.getByRole("tabpanel").querySelectorAll("tr.faint td.name, .cell.faint .name, .row.faint .name")].map(
+    (one) => (one.tagName === "TD" ? named(one) : one.textContent),
+  );
+const listedWith = (path: string) =>
+  calls.filter(([cmd, at]) => cmd === "list_dir" && at === path).length;
+
+async function withSecret() {
+  outside = [SECRET];
+  secret = [SECRET];
+  const user = start();
+  await screen.findByText("Docs");
+  return user;
+}
+
+test("hidden entries are left out until Ctrl+H, then shown dimmed", async () => {
+  const user = await withSecret();
+  expect(screen.queryByText("desktop.ini")).toBeNull();
+  expect(pressed("Hidden")).toBe("false");
+
+  await hiddenKey(user);
+
+  await screen.findByText("desktop.ini");
+  expect(faint()).toEqual(["desktop.ini"]);
+  expect(pressed("Hidden")).toBe("true");
+
+  await hiddenKey(user);
+
+  await waitFor(() => expect(screen.queryByText("desktop.ini")).toBeNull());
+  expect(screen.getByText("notes.txt")).toBeTruthy();
+  expect(pressed("Hidden")).toBe("false");
+});
+
+test("the Hidden button switches too", async () => {
+  const user = await withSecret();
+
+  await user.click(front().getByRole("button", { name: "Hidden" }));
+
+  await screen.findByText("desktop.ini");
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("the selection is kept when hidden entries are switched", async () => {
+  const user = await withSecret();
+  await user.click(screen.getByText("notes.txt"));
+
+  await hiddenKey(user);
+
+  // It is a row further down now.
+  await screen.findByText("desktop.ini");
+  await waitFor(() => expect(picked()).toEqual(["notes.txt"]));
+
+  await hiddenKey(user);
+
+  await waitFor(() => expect(screen.queryByText("desktop.ini")).toBeNull());
+  await waitFor(() => expect(picked()).toEqual(["notes.txt"]));
+});
+
+test("the switch is for both panes", async () => {
+  const user = await withSecret();
+  await splitKey(user);
+  await waitFor(() => expect(paneAddress("Right")).toBe(HOME));
+
+  await hiddenKey(user);
+
+  await paneFront("Left").findByText("desktop.ini");
+  await paneFront("Right").findByText("desktop.ini");
+  expect(paneFront("Left").getByRole("button", { name: "Hidden" }).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("a tab behind shows hidden entries when it comes to the front", async () => {
+  const user = await withSecret();
+  await newTab(user);
+  await waitFor(() => expect(tabNames()).toEqual(["me", "me"]));
+
+  await hiddenKey(user);
+  await front().findByText("desktop.ini");
+  await user.click(screen.getAllByRole("tab")[0]);
+
+  await front().findByText("desktop.ini");
+});
+
+test("hidden entries are dimmed in the grid and in columns", async () => {
+  made = ["C:\\Users\\aaa"];
+  secret = ["C:\\Users\\aaa"];
+  const user = await withSecret();
+  secret.push("C:\\Users\\aaa");
+  await hiddenKey(user);
+  await screen.findByText("desktop.ini");
+
+  await gridKey(user);
+  await waitFor(() => expect(cell("desktop.ini")).toBeDefined());
+  expect(faint()).toEqual(["desktop.ini"]);
+
+  await columnsKey(user);
+  await waitFor(() => expect(colOf("C:\\Users")).toBeDefined());
+  await waitFor(() => expect(faint()).toEqual(["aaa", "desktop.ini"]));
+
+  // Switched off, the columns beside the folder are listed again without them.
+  await hiddenKey(user);
+  await waitFor(() => expect(colRows(colOf("C:\\Users")!).map(rowName)).toEqual(["me"]));
+  expect(colRows(own()).map(rowName)).toEqual(["Docs", "notes.txt"]);
+});
+
+test("a hidden search hit is dimmed", async () => {
+  finds["hid"] = { hits: [{ ...file("desktop.ini", SECRET), hidden: true }, file("hid.txt", `${HOME}\\hid.txt`)], truncated: false };
+  try {
+    const user = await withSecret();
+
+    await user.type(front().getByLabelText("Search"), "hid");
+
+    await screen.findByText("hid.txt");
+    expect(faint()).toEqual(["desktop.ini"]);
+  } finally {
+    delete finds["hid"];
+  }
+});
+
+test("the choice of hidden entries is saved and comes back", async () => {
+  const user = await withSecret();
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME])));
+
+  await hiddenKey(user);
+
+  await waitFor(() => expect(lastSaved()).toEqual({ ...onePane([HOME]), hidden: true }));
+  cleanup();
+
+  session = { ...onePane([HOME]), hidden: true };
+  start();
+
+  await screen.findByText("desktop.ini");
+  expect(pressed("Hidden")).toBe("true");
+  // Asked for with them from the first listing: not listed twice.
+  expect(listedWith(HOME)).toBe(2);
+});
+
+test("a session from before the choice starts with hidden entries left out", async () => {
+  outside = [SECRET];
+  secret = [SECRET];
+  session = { split: false, active: 0, panes: [{ tabs: [HOME], views: ["details"], front: 0 }] };
+  start();
+
+  await screen.findByText("Docs");
+  expect(screen.queryByText("desktop.ini")).toBeNull();
+  expect(pressed("Hidden")).toBe("false");
+  // Nothing to put right: the session is not written again for it.
+  await new Promise((done) => setTimeout(done, 100));
+  expect(savedSessions).toEqual([]);
+});
+
+test("Ctrl+H in the address field switches and types nothing", async () => {
+  const user = await withSecret();
+  await user.click(screen.getByLabelText("Address"));
+
+  await hiddenKey(user);
+
+  await screen.findByText("desktop.ini");
+  expect(address()).toBe(HOME);
+});
+
+test("hidden entries switched while a folder is opening are in it when it opens", async () => {
+  const inside = `${HOME}\\Docs\\desktop.ini`;
+  outside = [inside];
+  secret = [inside];
+  const user = start();
+  let release = () => {};
+  slow[`${HOME}\\Docs`] = new Promise((r) => (release = r));
+  await user.dblClick(await screen.findByText("Docs"));
+
+  await hiddenKey(user);
+  release();
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  await screen.findByText("desktop.ini");
+});
+
+test("hidden entries switched while a column is being listed are in that column", async () => {
+  made = ["C:\\Users\\aaa"];
+  secret = ["C:\\Users\\aaa"];
+  const user = start();
+  await screen.findByText("Docs");
+  let release = () => {};
+  slow["C:\\Users"] = new Promise((r) => (release = r));
+  await columnsKey(user);
+  await waitFor(() => expect(listedWith("C:\\Users")).toBe(1));
+
+  await hiddenKey(user);
+  release();
+
+  await waitFor(() => expect(colRows(colOf("C:\\Users")!).map(rowName)).toEqual(["aaa", "me"]));
+});
+
+test("Ctrl+H while the first folder is still opening does not stop the fallback to the folder above", async () => {
+  const lost = `${HOME}\\lost`;
+  session = onePane([lost]);
+  let release = () => {};
+  slow[lost] = new Promise((r) => (release = r));
+  const user = start();
+  await waitFor(() => expect(listedWith(lost)).toBe(1));
+
+  await hiddenKey(user);
+  release();
+
+  await screen.findByText("Docs");
+  expect(address()).toBe(HOME);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Ctrl+H while renaming ends the rename and leaves the keyboard in the list", async () => {
+  const user = await withSecret();
+  await user.click(screen.getByText("notes.txt"));
+  await user.keyboard("{F2}");
+  expect(screen.getByLabelText("New name")).toBeTruthy();
+
+  await hiddenKey(user);
+
+  await screen.findByText("desktop.ini");
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  expect(document.activeElement).toBe(filesList());
 });

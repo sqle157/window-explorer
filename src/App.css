@@ -206,6 +206,11 @@ main {
   font: inherit;
 }
 
+/* A hidden entry, when those are shown: icon and name alike. */
+.files .faint {
+  opacity: 0.5;
+}
+
 /* Columns: the folders above, the tab's own and the selected folder's, side
    by side, scrolled sideways as one. */
 .files.columns {
@@ -315,7 +320,7 @@ main {
   display: flex;
 }
 
-.bar .views button[aria-pressed="true"] {
+.bar button[aria-pressed="true"] {
   background: var(--selected);
 }
 

@@ -11,6 +11,17 @@ pub struct Entry {
     pub size: u64,
     /// Milliseconds since the Unix epoch; 0 when unknown.
     pub modified_ms: u64,
+    /// Windows marks it hidden.
+    pub hidden: bool,
+}
+
+/// Whether Windows marks what `meta` describes hidden. The system's own
+/// files are hidden as well as system. System alone is not it: Windows puts
+/// that on any folder with its own icon, and Explorer shows those.
+pub(crate) fn hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_HIDDEN
+    meta.file_attributes() & 0x2 != 0
 }
 
 impl Entry {
@@ -30,6 +41,7 @@ impl Entry {
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as u64),
+            hidden: hidden(&meta),
         })
     }
 }
@@ -58,18 +70,22 @@ pub(crate) fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Contents of `dir` (the home folder when `None`), folders first, then by name.
+/// Contents of `dir` (the home folder when `None`), folders first, then by
+/// name; hidden entries only if `show_hidden`.
 // ponytail: one Vec per folder, no streaming. Fine while a 100k-entry folder
 // lists fast enough (see docs/architecture.md, assumption 8); stream in chunks
 // over a Tauri channel if it stops being.
-pub fn list_dir(dir: Option<&Path>) -> std::io::Result<Listing> {
+pub fn list_dir(dir: Option<&Path>, show_hidden: bool) -> std::io::Result<Listing> {
     let dir = match dir {
         Some(d) => resolve(d)?,
         None => std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?,
     };
     let mut entries = Vec::new();
     for item in std::fs::read_dir(&dir)? {
-        entries.push(Entry::read(&item?)?);
+        let entry = Entry::read(&item?)?;
+        if show_hidden || !entry.hidden {
+            entries.push(entry);
+        }
     }
     // ponytail: case-insensitive, not Explorer's natural order ("file2" before
     // "file10"). Swap the key for StrCmpLogicalW when that starts to grate.
@@ -94,6 +110,62 @@ pub(crate) mod tests {
         dir
     }
 
+    /// Gives `path` an attribute as `attrib` names it: `+h` hidden, `+s` system.
+    pub(crate) fn mark(path: &Path, how: &str) {
+        let done = std::process::Command::new("attrib").arg(how).arg(path).output().unwrap();
+        assert!(done.status.success() && done.stdout.is_empty(), "attrib failed: {done:?}");
+    }
+
+    /// A folder with a plain file, a hidden one, a hidden folder, one of the
+    /// system's own (hidden and system), and one marked system alone, as
+    /// Windows marks a folder that has its own icon.
+    fn with_hidden(test: &str) -> PathBuf {
+        let dir = temp(test);
+        fs::write(dir.join("plain.txt"), "").unwrap();
+        fs::write(dir.join("hidden.txt"), "").unwrap();
+        fs::write(dir.join("system.sys"), "").unwrap();
+        fs::write(dir.join("own-icon"), "").unwrap();
+        fs::create_dir(dir.join("kept-out")).unwrap();
+        mark(&dir.join("hidden.txt"), "+h");
+        // Both at once: `attrib` refuses to change one while the other is set.
+        let both = std::process::Command::new("attrib").args(["+s", "+h"]).arg(dir.join("system.sys")).output().unwrap();
+        assert!(both.status.success() && both.stdout.is_empty(), "attrib failed: {both:?}");
+        mark(&dir.join("own-icon"), "+s");
+        mark(&dir.join("kept-out"), "+h");
+        dir
+    }
+
+    #[test]
+    fn hidden_entries_are_left_out() {
+        let dir = with_hidden("hidden-out");
+
+        let listing = list_dir(Some(&dir), false);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let got: Vec<(String, bool)> = listing.unwrap().entries.into_iter().map(|e| (e.name, e.hidden)).collect();
+        assert_eq!(got, [("own-icon".to_string(), false), ("plain.txt".to_string(), false)]);
+    }
+
+    #[test]
+    fn asked_for_they_are_listed_and_flagged() {
+        let dir = with_hidden("hidden-shown");
+
+        let listing = list_dir(Some(&dir), true);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let got: Vec<(String, bool)> = listing.unwrap().entries.into_iter().map(|e| (e.name, e.hidden)).collect();
+        assert_eq!(
+            got,
+            [
+                ("kept-out".to_string(), true),
+                ("hidden.txt".to_string(), true),
+                ("own-icon".to_string(), false),
+                ("plain.txt".to_string(), false),
+                ("system.sys".to_string(), true),
+            ]
+        );
+    }
+
     #[test]
     fn lists_folders_first_then_files() {
         let dir = temp("folders-first");
@@ -101,7 +173,7 @@ pub(crate) mod tests {
         fs::write(dir.join("a.txt"), "a").unwrap();
         fs::write(dir.join("b.txt"), "bb").unwrap();
 
-        let listing = list_dir(Some(&dir));
+        let listing = list_dir(Some(&dir), false);
         fs::remove_dir_all(&dir).unwrap();
 
         let got: Vec<(String, String, bool, u64)> = listing
@@ -127,7 +199,7 @@ pub(crate) mod tests {
         fs::write(dir.join("B.txt"), "").unwrap();
         fs::write(dir.join("a.txt"), "").unwrap();
 
-        let listing = list_dir(Some(&dir));
+        let listing = list_dir(Some(&dir), false);
         fs::remove_dir_all(&dir).unwrap();
 
         let names: Vec<String> = listing.unwrap().entries.into_iter().map(|e| e.name).collect();
@@ -140,7 +212,7 @@ pub(crate) mod tests {
         fs::create_dir(dir.join("sub")).unwrap();
 
         // A relative-looking detour must come back resolved.
-        let listing = list_dir(Some(&dir.join("sub").join("..").join("sub")));
+        let listing = list_dir(Some(&dir.join("sub").join("..").join("sub")), false);
         fs::remove_dir_all(&dir).unwrap();
 
         let listing = listing.unwrap();
@@ -155,7 +227,7 @@ pub(crate) mod tests {
         let cwd = std::env::current_dir().unwrap();
         let drive = cwd.to_string_lossy()[..2].to_string();
 
-        let listing = list_dir(Some(Path::new(&drive))).unwrap();
+        let listing = list_dir(Some(Path::new(&drive)), false).unwrap();
 
         assert_eq!(listing.path, format!("{drive}\\"));
         assert_eq!(listing.parent, None);
@@ -164,8 +236,8 @@ pub(crate) mod tests {
     #[test]
     fn a_relative_path_is_an_error() {
         // Would otherwise resolve against wherever the app happened to start.
-        assert!(list_dir(Some(Path::new("src"))).is_err());
-        assert!(list_dir(Some(Path::new("C:src"))).is_err());
+        assert!(list_dir(Some(Path::new("src")), false).is_err());
+        assert!(list_dir(Some(Path::new("C:src")), false).is_err());
     }
 
     #[test]
@@ -173,7 +245,7 @@ pub(crate) mod tests {
         let dir = temp("missing");
         fs::remove_dir_all(&dir).unwrap();
 
-        assert!(list_dir(Some(&dir)).is_err());
+        assert!(list_dir(Some(&dir), false).is_err());
     }
 
     #[test]
@@ -188,7 +260,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(made.status.success(), "mklink failed: {made:?}");
 
-        let listing = list_dir(Some(&dir));
+        let listing = list_dir(Some(&dir), false);
         // remove_dir on the junction removes the link, not the target's contents.
         fs::remove_dir(dir.join("link")).unwrap();
         fs::remove_dir_all(&dir).unwrap();

@@ -58,6 +58,9 @@ fn entry(hit: Hit) -> Entry {
         ),
         is_dir: hit.is_dir,
         size: meta.as_ref().map_or(0, |m| m.len()),
+        // Of the entry itself, as a listing has it: a hidden link stays
+        // hidden whatever it leads to.
+        hidden: std::fs::symlink_metadata(&hit.path).is_ok_and(|m| crate::listing::hidden(&m)),
         modified_ms: meta
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -276,6 +279,39 @@ mod tests {
             reply: Cursor::new(reply),
             asked: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_hit_says_whether_it_is_hidden() {
+        let dir = crate::listing::tests::temp("hit-hidden");
+        let (plain, hidden) = (dir.join("plain.txt"), dir.join("hidden.txt"));
+        std::fs::write(&plain, "").unwrap();
+        std::fs::write(&hidden, "").unwrap();
+        crate::listing::tests::mark(&hidden, "+h");
+        let hit = |path: &Path| Hit { path: path.to_string_lossy().into_owned(), is_dir: false };
+
+        let got = [entry(hit(&plain)).hidden, entry(hit(&hidden)).hidden, entry(hit(&dir.join("gone.txt"))).hidden];
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(got, [false, true, false]);
+    }
+
+    #[test]
+    fn a_hidden_link_is_hidden_whatever_it_leads_to() {
+        let dir = crate::listing::tests::temp("hit-hidden-link");
+        let (real, link) = (dir.join("real"), dir.join("link"));
+        std::fs::create_dir(&real).unwrap();
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap();
+        assert!(made.status.success(), "mklink failed: {made:?}");
+        // /L: the link itself, not the folder it leads to.
+        let marked = std::process::Command::new("attrib").args(["+h", "/L"]).arg(&link).output().unwrap();
+        assert!(marked.status.success() && marked.stdout.is_empty(), "attrib failed: {marked:?}");
+
+        let got = entry(Hit { path: link.to_string_lossy().into_owned(), is_dir: true }).hidden;
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert!(got);
     }
 
     #[test]

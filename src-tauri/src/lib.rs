@@ -18,9 +18,11 @@ use std::sync::atomic::AtomicU64;
 async fn list_dir(
     listed: tauri::State<'_, Listed>,
     path: Option<String>,
+    // Whether hidden entries are listed too.
+    hidden: bool,
 ) -> Result<listing::Listing, String> {
     let listing = tauri::async_runtime::spawn_blocking(move || {
-        listing::list_dir(path.as_deref().map(Path::new)).map_err(|e| e.to_string())
+        listing::list_dir(path.as_deref().map(Path::new), hidden).map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;

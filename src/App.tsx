@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -13,7 +13,10 @@ import {
 } from "react-virtuoso";
 import "./App.css";
 
-type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number };
+type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean };
+/// Whether entries Windows marks hidden are listed, and the switch:
+/// one choice for the window.
+const Hidden = createContext({ shown: false, toggle: () => {} });
 type Listing = { path: string; parent: string | null; entries: Entry[] };
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
@@ -165,7 +168,7 @@ function Column({
       data={entries}
       initialTopMostItemIndex={Math.max(0, at)}
       itemContent={(index, entry) => (
-        <div className={index === at ? "row on-way" : "row"} onClick={() => onPick(entry)}>
+        <div className={`row${index === at ? " on-way" : ""}${entry.hidden ? " faint" : ""}`} onClick={() => onPick(entry)}>
           {icon(entry, 16)}
           <span className={entry.isDir ? "name dir" : "name"}>{entry.name}</span>
         </div>
@@ -196,7 +199,7 @@ const components: TableComponents<Entry, RowContext> = {
   TableRow: ({ item, context, ...props }) => (
     <tr
       {...props}
-      className={context.rows.has(props["data-index"]) ? "selected" : undefined}
+      className={`${context.rows.has(props["data-index"]) ? "selected" : ""}${item.hidden ? " faint" : ""}`}
       onClick={(e) => context.select(props["data-index"], { ctrl: e.ctrlKey, shift: e.shiftKey })}
       onDoubleClick={() => context.open(item)}
     />
@@ -263,6 +266,10 @@ function Tab({
 }) {
   const live = useRef(active);
   live.current = active;
+  const hidden = useContext(Hidden);
+  // As it is now, for a listing asked for after something awaited.
+  const showHidden = useRef(hidden.shown);
+  showHidden.current = hidden.shown;
   const [listing, setListing] = useState<Listing | null>(null);
   const [address, setAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -348,8 +355,9 @@ function Tab({
   /// path of the entry to select in it, where the first is not wanted.
   async function go(path: string | null, remember = true, quiet = false, at?: string): Promise<boolean> {
     const request = ++latest.current;
+    const shown = showHidden.current;
     try {
-      const next = await invoke<Listing>("list_dir", { path });
+      const next = await invoke<Listing>("list_dir", { path, hidden: shown });
       // A slower, older request must not overwrite a newer folder.
       if (request !== latest.current) return false;
       if (remember && listing) setBack((b) => [...b, listing.path]);
@@ -366,6 +374,8 @@ function Tab({
       setQuery("");
       setResults(null);
       setRenaming(null);
+      // Hidden entries were switched while it was on its way: listed again.
+      if (shown !== showHidden.current) reload.current();
       return true;
     } catch (e) {
       if (request === latest.current && !quiet) setError(String(e));
@@ -472,13 +482,16 @@ function Tab({
     const list = (path: string) => {
       if (asking.current.has(path)) return;
       asking.current.add(path);
-      invoke<Listing>("list_dir", { path })
+      const shown = showHidden.current;
+      invoke<Listing>("list_dir", { path, hidden: shown })
         .then(
           (listing) => listing.entries,
           () => null,
         )
         .then((listed) => {
           asking.current.delete(path);
+          // Hidden entries were switched while it was on its way: asked again.
+          if (shown !== showHidden.current) return list(path);
           setBeside((all) => new Map(all).set(path, listed));
         });
     };
@@ -548,7 +561,7 @@ function Tab({
     if (before !== latest.current || !open) return false;
     const reading = ++asked.current;
     try {
-      const next = await invoke<Listing>("list_dir", { path: open.path });
+      const next = await invoke<Listing>("list_dir", { path: open.path, hidden: showHidden.current });
       const now = view.current;
       // Only over the folder it is a fresh copy of. `latest` is left alone, so
       // a folder still loading from before arrives as asked.
@@ -639,6 +652,19 @@ function Tab({
     if (active && !wasActive.current) reload.current(true);
     wasActive.current = active;
   }, [active]);
+  // Hidden entries switched: listed again with or without them, the columns
+  // beside the folder too. A tab behind lists again when it comes to the front.
+  const wasShown = useRef(hidden.shown);
+  useEffect(() => {
+    if (hidden.shown === wasShown.current) return;
+    wasShown.current = hidden.shown;
+    setStale((count) => count + 1);
+    // The entry being renamed may be about to leave the list.
+    if (renaming) live.current ? stopRenaming() : setRenaming(null);
+    // Not a first folder still on its way: `go` lists that again itself, and
+    // a reload here would stop it falling back to the folder above.
+    if (live.current && view.current.listing) reload.current();
+  }, [hidden.shown]);
   useEffect(() => {
     const listening = (["folder-changed", "folder-gone"] as const).map((name) =>
       listen<string>(name, (event) => {
@@ -933,6 +959,17 @@ function Tab({
             Columns
           </button>
         </div>
+        <button
+          type="button"
+          aria-pressed={hidden.shown}
+          title="Hidden entries (Ctrl+H)"
+          onClick={() => {
+            hidden.toggle();
+            scroller.current?.focus();
+          }}
+        >
+          Hidden
+        </button>
       </div>
       {error && (
         <p role="alert" className="error">
@@ -960,7 +997,7 @@ function Tab({
           itemClassName="slot"
           itemContent={(index, entry) => (
             <div
-              className={rows.has(index) ? "cell selected" : "cell"}
+              className={`cell${rows.has(index) ? " selected" : ""}${entry.hidden ? " faint" : ""}`}
               // Where a hit is: the cell has no room for it.
               title={results ? entry.path : undefined}
               onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
@@ -1015,7 +1052,7 @@ function Tab({
             components={columnComponents}
             itemContent={(index, entry) => (
               <div
-                className={rows.has(index) ? "row selected" : "row"}
+                className={`row${rows.has(index) ? " selected" : ""}${entry.hidden ? " faint" : ""}`}
                 // Where a hit is: the column has no room for it.
                 title={results ? entry.path : undefined}
                 onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
@@ -1076,7 +1113,7 @@ type Open = { id: number; start: string | null; path: string | null; view: View 
 /// A pane as the session keeps it: each tab's folder and, in the same order,
 /// its view; and the tab in front.
 type Kept = { tabs: (string | null)[]; views: View[]; front: number };
-type Session = { split: boolean; active: number; panes: Kept[] };
+type Session = { split: boolean; active: number; hidden: boolean; panes: Kept[] };
 
 /// What a tab is called: its folder's name, or the whole path for a drive.
 function title(path: string | null) {
@@ -1293,7 +1330,8 @@ function sane(raw: unknown): Session | null {
     .filter((pane) => pane.tabs.length > 0);
   if (panes.length === 0) return null;
   const split = from.split === true && panes.length === 2;
-  return { split, active: split && from.active === 1 ? 1 : 0, panes: split ? panes : [panes[0]] };
+  // In the order it is saved in: the two are compared as text.
+  return { split, active: split && from.active === 1 ? 1 : 0, hidden: from.hidden === true, panes: split ? panes : [panes[0]] };
 }
 
 function App() {
@@ -1305,6 +1343,8 @@ function App() {
   const saved = useRef("");
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const [split, setSplit] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const hiding = useMemo(() => ({ shown: hidden, toggle: () => setHidden((now) => !now) }), [hidden]);
   // The pane the keyboard is in, or was in last.
   const [active, setActive] = useState(0);
   // The folder in front in each pane.
@@ -1318,9 +1358,12 @@ function App() {
   useEffect(() => {
     // On the window, like the tab keys.
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || !e.shiftKey || e.altKey || e.key.toLowerCase() !== "s") return;
+      const key = e.key.toLowerCase();
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.shiftKey && key === "s") setSplit((now) => !now);
+      else if (!e.shiftKey && key === "h") setHidden((now) => !now);
+      else return;
       e.preventDefault();
-      setSplit((now) => !now);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -1348,6 +1391,7 @@ function App() {
         // As loaded, not as a pane just opened: the keyboard goes below.
         was.current = session?.split ?? false;
         setSplit(was.current);
+        setHidden(session?.hidden ?? false);
         setActive(session?.active ?? 0);
         setLast(session);
       });
@@ -1361,7 +1405,7 @@ function App() {
   // Saved on every change, one save after the other. Not while a pane has yet
   // to report: that would save the session without it.
   const shown = (split ? [0, 1] : [0]).map((pane) => kept[pane]);
-  const now = ready && shown.every(Boolean) ? JSON.stringify({ split, active, panes: shown }) : null;
+  const now = ready && shown.every(Boolean) ? JSON.stringify({ split, active, hidden, panes: shown }) : null;
   useEffect(() => {
     if (now === null || now === saved.current) return;
     saved.current = now;
@@ -1378,6 +1422,7 @@ function App() {
       onFocus={activate}
       onMouseDown={activate}
     >
+      <Hidden.Provider value={hiding}>
       {(!ready ? [] : split ? [0, 1] : [0]).map((pane) => (
         <Pane
           key={pane}
@@ -1396,6 +1441,7 @@ function App() {
           onSplit={pane === 0 ? () => setSplit((now) => !now) : undefined}
         />
       ))}
+      </Hidden.Provider>
     </main>
   );
 }
