@@ -243,6 +243,8 @@ main {
 .files .cell .icon {
   margin: 0;
   flex: none;
+  /* A thumbnail keeps its proportions inside the square. */
+  object-fit: contain;
 }
 
 /* Two lines of the name, then cut. */

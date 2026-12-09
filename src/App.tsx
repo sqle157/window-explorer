@@ -18,7 +18,19 @@ type How = { ctrl?: boolean; shift?: boolean };
 type View = "details" | "grid";
 // A grid cell, in pixels. One size for all: the arrow keys count cells from
 // it, and so does bringing a cell into view.
-const CELL = { width: 104, height: 100 };
+// Room for the picture and two lines of the name.
+const CELL = { width: 120, height: 148 };
+// The side of a cell's picture, as the large icons of Windows.
+const PICTURE = 96;
+// Types shown in the grid by what is in them. ponytail: by name, not by asking
+// Windows which types it can do; a type missing here shows its icon.
+const THUMBS = new Set("jpg jpeg png gif bmp webp tif tiff heic avif ico mp4 mkv mov avi wmv webm m4v pdf".split(" "));
+// How long a cell is drawn before it asks for its thumbnail, in ms: a cell
+// scrolled past is gone by then and has asked for nothing.
+const THUMB_PAUSE = 120;
+// Thumbnails that could not be had, by address: not asked for again.
+// ponytail: until the app closes, as `noIcon`.
+const noThumb = new Set<string>();
 // Types whose files each carry their own icon; the rest share their type's.
 const OWN_ICON = new Set(["exe", "lnk", "ico", "cur", "ani", "scr", "url", "msi", "appref-ms"]);
 // For each type, the file whose icon stands for it: the first one seen.
@@ -33,11 +45,16 @@ const PLAIN_ICON =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9z" fill="#fff" stroke="#8a8a8a"/></svg>',
   );
 
+/// A name's type: what follows its last dot, in small letters.
+function typeOf(name: string) {
+  const dot = name.lastIndexOf(".");
+  // `.gitignore` is all extension, as Windows has it.
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
 /** The path whose icon the entry shows: its own, or its type's stand-in. */
 function iconPath(entry: Entry) {
-  const dot = entry.name.lastIndexOf(".");
-  // `.gitignore` is all extension, as Windows has it.
-  const type = dot >= 0 ? entry.name.slice(dot + 1).toLowerCase() : "";
+  const type = typeOf(entry.name);
   if (entry.isDir || OWN_ICON.has(type)) return entry.path;
   const standIn = standIns.get(type);
   if (standIn && !noIcon.has(standIn)) return standIn;
@@ -50,6 +67,54 @@ function iconOf(entry: Entry, side: number) {
   const path = iconPath(entry);
   if (noIcon.has(path)) return PLAIN_ICON;
   return `http://icon.localhost/?path=${encodeURIComponent(path)}&size=${window.devicePixelRatio > 1 ? side * 2 : side}`;
+}
+
+/// The address of the entry's thumbnail, or null where it has none to ask
+/// for. It names when the file last changed, so a changed file is asked anew.
+function thumbOf(entry: Entry) {
+  if (entry.isDir || !THUMBS.has(typeOf(entry.name))) return null;
+  const size = window.devicePixelRatio > 1 ? PICTURE * 2 : PICTURE;
+  const address = `http://icon.localhost/?path=${encodeURIComponent(entry.path)}&size=${size}&thumb=1&v=${entry.modifiedMs}`;
+  return noThumb.has(address) ? null : address;
+}
+
+/// An icon did not load: the blank sheet from now on.
+function iconFailed(e: React.SyntheticEvent<HTMLImageElement>) {
+  const asked = new URL(e.currentTarget.src).searchParams.get("path");
+  if (asked === null) return; // The plain icon itself.
+  noIcon.add(asked);
+  e.currentTarget.src = PLAIN_ICON;
+}
+
+/// A grid cell's picture: the entry's icon, then its thumbnail where it has
+/// one. Give it the entry's path as `key`, so another entry starts afresh.
+function Picture({ entry }: { entry: Entry }) {
+  const thumb = thumbOf(entry);
+  const wanted = thumb !== null;
+  const [waited, setWaited] = useState(false);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!wanted) return;
+    const pause = setTimeout(() => setWaited(true), THUMB_PAUSE);
+    return () => clearTimeout(pause);
+  }, [wanted]);
+  return (
+    <img
+      className="icon"
+      alt=""
+      width={PICTURE}
+      height={PICTURE}
+      draggable={false}
+      src={thumb && waited ? thumb : iconOf(entry, PICTURE)}
+      onError={(e) => {
+        // As it was written, not as the page spells it out.
+        const asked = e.currentTarget.getAttribute("src") ?? "";
+        if (!asked.includes("&thumb=1")) return iconFailed(e);
+        noThumb.add(asked);
+        redraw((n) => n + 1);
+      }}
+    />
+  );
 }
 
 type RowContext = {
@@ -665,12 +730,7 @@ function Tab({
       height={side}
       draggable={false}
       src={iconOf(entry, side)}
-      onError={(e) => {
-        const asked = new URL(e.currentTarget.src).searchParams.get("path");
-        if (asked === null) return; // The plain icon itself.
-        noIcon.add(asked);
-        e.currentTarget.src = PLAIN_ICON;
-      }}
+      onError={iconFailed}
     />
   );
   /// The entry's name, or the field it is being renamed in.
@@ -774,7 +834,7 @@ function Tab({
               onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
               onDoubleClick={() => open(entry)}
             >
-              {icon(entry, 48)}
+              <Picture key={entry.path} entry={entry} />
               <span className={entry.isDir ? "name dir" : "name"}>{label(entry)}</span>
             </div>
           )}

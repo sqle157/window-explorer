@@ -61,6 +61,8 @@ let copyFails: string | null;
 let watched: string[];
 // Files another program made; `list_dir` shows them first in their folder.
 let outside: string[];
+// When each of those was last changed; 0 unless set here.
+let changed: Record<string, number>;
 // The tab number each `search` was sent for.
 let searchTabs: number[];
 // The pane number each `watch` was sent for, and each `unwatch`.
@@ -94,6 +96,7 @@ beforeEach(() => {
   copyFails = null;
   watched = [];
   outside = [];
+  changed = {};
   searchTabs = [];
   watchedPanes = [];
   unwatched = [];
@@ -187,7 +190,7 @@ beforeEach(() => {
     const fresh = made.filter((m) => parentOf(m) === (path ?? HOME)).map((m) => dir(baseName(m), m));
     const here = path ?? HOME;
     const arrived = pastedInto.includes(here) ? [file("pasted.txt", `${here}\\pasted.txt`)] : [];
-    const others = outside.filter((o) => parentOf(o) === here).map((o) => file(baseName(o), o));
+    const others = outside.filter((o) => parentOf(o) === here).map((o) => ({ ...file(baseName(o), o), modifiedMs: changed[o] ?? 0 }));
     return { ...listing, entries: [...others, ...fresh, ...shown, ...arrived] };
     },
     { shouldMockEvents: true },
@@ -205,7 +208,7 @@ function start() {
   render(<App />, {
     wrapper: ({ children }) => (
       <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 28 }}>
-        <VirtuosoGridMockContext.Provider value={{ viewportHeight: 600, viewportWidth: 416, itemHeight: 100, itemWidth: 104 }}>
+        <VirtuosoGridMockContext.Provider value={{ viewportHeight: 888, viewportWidth: 480, itemHeight: 148, itemWidth: 120 }}>
           {children}
         </VirtuosoGridMockContext.Provider>
       </VirtuosoMockContext.Provider>
@@ -2348,8 +2351,8 @@ const TEN = [...LETTERS.map((letter) => `${letter}.g`), "Docs", "notes.txt"];
 // The test page lays nothing out: the list is told its size, four cells wide
 // and six rows high.
 const fourAcross = () => {
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 416 });
-  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 600 });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 480 });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => 888 });
 };
 afterEach(() => {
   Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
@@ -2602,7 +2605,7 @@ test("a folder of 100,000 files in the grid has only the cells in view in the pa
     await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}{ArrowDown}");
     expect(filesList().scrollTop).toBe(0);
     await user.keyboard("{ArrowDown}");
-    expect(filesList().scrollTop).toBe(100);
+    expect(filesList().scrollTop).toBe(148);
     await user.keyboard("{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}{ArrowUp}");
     expect(filesList().scrollTop).toBe(0);
   } finally {
@@ -2610,18 +2613,147 @@ test("a folder of 100,000 files in the grid has only the cells in view in the pa
   }
 });
 
-test("grid icons are asked at 48 pixels, 96 on a scaled display", async () => {
+test("grid icons are asked at 96 pixels, 192 on a scaled display", async () => {
   await grid();
-  expect(asks("Docs", ".cell")).toEqual({ host: "icon.localhost", path: `${HOME}\\Docs`, size: "48" });
-  expect(icon("Docs", ".cell").width).toBe(48);
+  expect(asks("Docs", ".cell")).toEqual({ host: "icon.localhost", path: `${HOME}\\Docs`, size: "96" });
+  expect(icon("Docs", ".cell").width).toBe(96);
   cleanup();
 
   const ratio = window.devicePixelRatio;
   window.devicePixelRatio = 2;
   try {
     await grid();
-    expect(asks("Docs", ".cell").size).toBe("96");
-    expect(icon("Docs", ".cell").width).toBe(48);
+    expect(asks("Docs", ".cell").size).toBe("192");
+    expect(icon("Docs", ".cell").width).toBe(96);
+  } finally {
+    window.devicePixelRatio = ratio;
+  }
+});
+
+// Thumbnails. What a picture asks the core for.
+const pictureAsks = (name: string, within = ".cell") => {
+  const asked = new URL(icon(name, within).src).searchParams;
+  return { path: asked.get("path"), size: asked.get("size"), thumb: asked.get("thumb"), v: asked.get("v") };
+};
+// Longer than a cell waits before it asks for its thumbnail.
+const pause = () => new Promise((done) => setTimeout(done, 300));
+
+// The home folder as a grid, with these files ahead of Docs and notes.txt.
+async function gridWith(...names: string[]) {
+  outside = names.map((name) => `${HOME}\\${name}`);
+  fourAcross();
+  const user = start();
+  await screen.findByText("Docs");
+  await gridKey(user);
+  await waitFor(() => expect(cellNames()).toEqual([...names, "Docs", "notes.txt"]));
+  return user;
+}
+
+test("in the grid a picture shows its type's icon first, then asks for its thumbnail", async () => {
+  const path = `${HOME}\\first.jpg`;
+  changed[path] = 1700000000000;
+
+  // Each picture its cell shows, in turn: however long the test page takes.
+  const shown: (string | null)[][] = [];
+  const watcher = new MutationObserver(() => {
+    const img = [...document.querySelectorAll(".cell")].find((one) => cellName(one) === "first.jpg")?.querySelector("img");
+    if (!img) return;
+    const asked = new URL(img.src).searchParams;
+    const now = [asked.get("size"), asked.get("thumb"), asked.get("v")];
+    if (String(shown[shown.length - 1]) !== String(now)) shown.push(now);
+  });
+  watcher.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+
+  await gridWith("first.jpg");
+
+  await waitFor(() => expect(pictureAsks("first.jpg")).toEqual({ path, size: "96", thumb: "1", v: "1700000000000" }));
+  watcher.disconnect();
+  // First the icon its type shares, whichever file of the type stands for it.
+  expect(shown).toEqual([
+    ["96", null, null],
+    ["96", "1", "1700000000000"],
+  ]);
+  expect(icon("first.jpg", ".cell").width).toBe(96);
+  expect(new URL(icon("first.jpg", ".cell").src).host).toBe("icon.localhost");
+});
+
+test("a file of a type without thumbnails keeps sharing its type's icon", async () => {
+  await gridWith("seen.png", "words.txt");
+
+  await waitFor(() => expect(pictureAsks("seen.png").thumb).toBe("1"));
+  await pause();
+
+  expect(pictureAsks("words.txt").thumb).toBeNull();
+  expect(icon("notes.txt", ".cell").src).toBe(icon("words.txt", ".cell").src);
+});
+
+test("a folder keeps its folder icon in the grid", async () => {
+  made = [`${HOME}\\Trip.jpg`];
+  outside = [`${HOME}\\beside.jpg`];
+  fourAcross();
+  const user = start();
+  await screen.findByText("Docs");
+  await gridKey(user);
+  await waitFor(() => expect(cellNames()).toContain("Trip.jpg"));
+  await waitFor(() => expect(pictureAsks("beside.jpg").thumb).toBe("1"));
+  await pause();
+
+  expect(pictureAsks("Trip.jpg")).toEqual({ path: `${HOME}\\Trip.jpg`, size: "96", thumb: null, v: null });
+});
+
+test("a thumbnail that fails goes back to the icon and is not asked for again", async () => {
+  const user = await gridWith("torn.jpg");
+  await waitFor(() => expect(pictureAsks("torn.jpg").thumb).toBe("1"));
+
+  fireEvent.error(icon("torn.jpg", ".cell"));
+
+  // Its icon, not the blank sheet: the icon did not fail.
+  expect(pictureAsks("torn.jpg")).toMatchObject({ size: "96", thumb: null });
+  expect(new URL(icon("torn.jpg", ".cell").src).host).toBe("icon.localhost");
+  expect(screen.queryByRole("alert")).toBeNull();
+  // Its cell drawn afresh.
+  await user.dblClick(cell("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(cellNames()).toContain("torn.jpg"));
+  await pause();
+  expect(pictureAsks("torn.jpg").thumb).toBeNull();
+});
+
+test("a picture changed on disk asks for a new thumbnail when the folder lists again", async () => {
+  const path = `${HOME}\\redone.jpg`;
+  changed[path] = 1000;
+  await gridWith("redone.jpg");
+  await waitFor(() => expect(pictureAsks("redone.jpg").v).toBe("1000"));
+  const before = icon("redone.jpg", ".cell").src;
+
+  changed[path] = 2000;
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(pictureAsks("redone.jpg").v).toBe("2000"));
+  expect(icon("redone.jpg", ".cell").src).not.toBe(before);
+  expect(pictureAsks("redone.jpg").thumb).toBe("1");
+});
+
+test("the details view asks for no thumbnails", async () => {
+  outside = [`${HOME}\\listed.jpg`];
+  start();
+  await screen.findByText("listed.jpg");
+
+  await pause();
+
+  expect(pictureAsks("listed.jpg", "td")).toMatchObject({ size: "16", thumb: null, v: null });
+});
+
+test("on a scaled display thumbnails are asked at double size", async () => {
+  const ratio = window.devicePixelRatio;
+  window.devicePixelRatio = 2;
+  try {
+    await gridWith("sharp.jpg");
+
+    await waitFor(() => expect(pictureAsks("sharp.jpg").thumb).toBe("1"));
+    expect(pictureAsks("sharp.jpg").size).toBe("192");
+    expect(icon("sharp.jpg", ".cell").width).toBe(96);
   } finally {
     window.devicePixelRatio = ratio;
   }
