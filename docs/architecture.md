@@ -651,7 +651,7 @@ Everything else (the grid's cell size, the keys, how columns scroll) is decided 
 | 3 | Thumbnails in the grid | 1, 2 | done |
 | 4 | The view is kept in the session | 2 | done |
 | 5 | Miller columns | 1 | done, see "Slice 5: Miller columns" |
-| 6 | Hidden and system entries | — | next |
+| 6 | Hidden and system entries | — | done, see "Slice 6: hidden entries" |
 
 Slice 1 comes first because it carries the unknown: how long the shell takes to hand over an icon, and whether a picture per row keeps a 100k-file folder scrolling as measured in assumption 8. It starts with that measurement. If a cold icon costs more than about 20 ms, or scrolling frames go over 16 ms, slices 1–3 are re-planned: icons by file type only, asked from the shell without touching the file, and thumbnails behind an explicit queue.
 
@@ -778,13 +778,32 @@ Found in review and fixed the same day: every column is a `list_dir`, and the co
 
 Not checked: network folders (a slow share would make each new column wait on its listing), a path deeper than about ten folders by eye.
 
+### Slice 6: hidden entries (2026-12-09)
+
+A folder no longer lists what Windows marks hidden. Ctrl+H, or the Hidden button beside the view buttons, shows those entries, dimmed, and hides them again. One choice for the window: both panes, every tab, all three views and the columns beside a folder. It is kept in the session. This closes milestone 4.
+
+- **Hidden means the hidden attribute, not system.** The plan said "hidden or system"; the running app showed why not: on this machine `AppData\Local` is marked system and not hidden, and so is any folder Windows gives its own icon. Explorer shows those, and so does this. The system's own files (`NTUSER.DAT`, `desktop.ini`, `$Recycle.Bin`, the old junctions `Application Data` and `My Documents` that answer "Access is denied") are hidden as well as system, so they go with the rest. There is one switch, not Explorer's two.
+- **The flag** is `Entry.hidden`, read from the metadata the folder read already returns (`listing::hidden`): no extra call per file.
+- **The core leaves them out**: `list_dir` takes `hidden` (show them) and drops flagged entries otherwise. The page holds the choice (`Hidden` context in `src/App.tsx`, set by `App`), passes it with every listing, and on a switch lists again through `reload`, which keeps the selection by path. Trade-off: a switch costs one folder read, against filtering in the page, which would be instant but would have every row number in `Tab` remapped.
+- **A tab behind** lists again when it comes to the front, as it already did. A folder still opening when the switch is pressed is listed again when it arrives. So is a column still being listed. A rename in progress is ended by the switch, since its entry may leave the list.
+- **Search is not filtered** (see Deferred). A hit carries the flag (the walk through `Entry::read`, the indexer's hits through `indexer::entry` in the core, which reads the entry's own attributes, not those of what a link leads to) and is dimmed.
+- **Columns:** with hidden entries off, a hidden folder above the tab's folder is not in its parent's column, so nothing is marked there, and Left out of it lands on the first entry.
+- **The session** gains `"hidden": true|false` at the top, optional when read (`#[serde(default)]`): the version stays 1 and a file from before loads with them left out.
+- **Dimmed** is the class `faint` (half opacity) on the row, cell or column row.
+
+Measured in the debug build: the home folder listed 112 entries without and 134 with, the same counts as `Get-ChildItem` without and with `-Force`. On the 100,000-file folder a switch took 754–812 ms from the key to the list drawn again, the same as opening that folder (734–773 ms); in the longer check run, where the folder had just been opened after other views, the first switch took 1.4 s both times it was measured, and why is not known. So the re-plan trigger (over 1 s) fired in two readings of eight; filtering in the page instead is the way out if it grates.
+
+Checked in the running app: the home folder without `AppData` and with it dimmed, by a real Ctrl+H, the list keeping the keyboard; a selected file still selected after the switch put a hidden file above it; hidden files dimmed in details (screenshot), grid and columns; in columns under `AppData\Local` with them off, the home folder's column without `AppData`; closed and started again with them shown, they were shown.
+
+Not checked: a network folder, where the attribute may not mean the same; a search with a hidden hit in the running app (tests only).
+
 ## Deferred
 
 | Deferred | What would resolve it |
 |---|---|
 | Streaming a folder listing in chunks | A real folder taking visibly long to appear; 100k files loads in ~0.3–0.7 s without it. |
 | File names that are not valid UTF-16 (unpaired surrogates) | They list with a replacement character and cannot be opened. Fix by passing paths as UTF-16 units when one is actually met. |
-| Hiding system junctions and hidden files (`Application Data`, `My Documents`) | They list today and give "Access is denied" when opened. Milestone 4, slice 6. |
+| Leaving hidden entries out of search results | A hit is shown whatever it is, dimmed if it is hidden itself; one inside a hidden folder (`AppData`) is not even dimmed. Leaving them out means knowing whether any folder above a hit is hidden, which the index does not hold: a change to the indexer's records. |
 | Sorting by column, grouping | Cut from milestone 4. The listing comes sorted by name, folders first; sorting is the first view option a daily driver will miss and gets its own slice after the six. |
 | Telling the user a drive is not followed (no change journal) | Needs a field in the pipe reply and a line in the UI. Worth it once someone is surprised by a stale drive; on this machine that is D:. |
 | Exact hard links during loading, double renames, reclaiming removed names | See slice 6's known limits; each has its fix named in a `ponytail:` comment in `indexer/src/index.rs`. |
