@@ -34,9 +34,9 @@ async fn list_dir(
 struct Listed(Mutex<VecDeque<String>>);
 
 impl Listed {
-    /// A few, not one: a slow listing may finish after a newer one, and later
-    /// there will be tabs and two panes.
-    const KEPT: usize = 8;
+    /// Not one: a slow listing may finish after a newer one, there are two
+    /// panes, and the columns view lists every folder above the open one.
+    const KEPT: usize = 32;
 
     fn note(&self, folder: &str) {
         let folder = folder.to_lowercase();
@@ -491,6 +491,18 @@ mod tests {
         assert!(!listed.holds(r"C:\Users\me\Startup"));
         assert!(!listed.holds(r"C:\Users"));
         assert!(!listed.holds(""));
+    }
+
+    #[test]
+    fn a_folder_survives_the_columns_listed_beside_it() {
+        let listed = Listed::default();
+        listed.note(r"C:\own");
+        // The columns view lists every folder above, and the one selected.
+        for n in 0..20 {
+            listed.note(&format!(r"C:\above{n}"));
+        }
+
+        assert!(listed.holds(r"C:\own"));
     }
 
     #[test]
