@@ -352,8 +352,8 @@ pub fn run() {
         .manage(Listed::default())
         .manage(Watching::default())
         .manage(icons::Icons::default())
-        // Pictures only: an icon of a full, plain path at a size in
-        // `icons::SIZES`. Anything else is refused.
+        // Pictures only: the icon or the thumbnail of a full, plain path at
+        // a size in `icons::SIZES`. Anything else is refused.
         .register_asynchronous_uri_scheme_protocol("icon", |context, request, responder| {
             use tauri::Manager;
             let answer = |status: u16, body: Vec<u8>| {
@@ -366,15 +366,23 @@ pub fn run() {
                     .body(body)
                     .unwrap_or_default()
             };
-            let Some((path, size)) = icons::asked(&request.uri().to_string()) else {
+            let Some((path, size, thumbnail)) = icons::asked(&request.uri().to_string()) else {
                 return responder.respond(answer(400, Vec::new()));
             };
             let app = context.app_handle().clone();
             // Off the main thread: the shell may read the file.
             tauri::async_runtime::spawn_blocking(move || {
-                let picture = app.state::<icons::Icons>().get(&path, size, icons::shell);
+                // A thumbnail is not kept here: Windows keeps its own, and
+                // the page keeps the answer.
+                let picture = match thumbnail {
+                    true => icons::shell(&path, size, true),
+                    false => app
+                        .state::<icons::Icons>()
+                        .get(&path, size, |path, size| icons::shell(path, size, false))
+                        .map(|picture| picture.to_vec()),
+                };
                 responder.respond(match picture {
-                    Ok(picture) => answer(200, picture.to_vec()),
+                    Ok(picture) => answer(200, picture),
                     Err(_) => answer(404, Vec::new()),
                 });
             });

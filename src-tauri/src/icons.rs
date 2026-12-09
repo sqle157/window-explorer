@@ -10,18 +10,20 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::HSTRING;
 
-/// The sizes served, in pixels: a row's icon and a grid cell's, and each of
-/// them on a scaled display.
-pub const SIZES: [u32; 4] = [16, 32, 48, 96];
+/// The sizes served, in pixels: a row's icon and a grid cell's picture, and
+/// each of them on a scaled display.
+pub const SIZES: [u32; 5] = [16, 32, 48, 96, 192];
 
-/// The path and size an address of the `icon` scheme asks for:
-/// `icon://localhost/?path=…&size=…`. None unless the path is a full, plain
-/// one and the size is one of `SIZES`: the scheme serves nothing else.
-pub fn asked(address: &str) -> Option<(String, u32)> {
+/// The path and size an address of the `icon` scheme asks for, and whether it
+/// wants the file's thumbnail rather than its icon:
+/// `icon://localhost/?path=…&size=…` with `&thumb=1` for a thumbnail. None
+/// unless the path is a full, plain one and the size is one of `SIZES`: the
+/// scheme serves nothing else. Other parts of the address are ignored.
+pub fn asked(address: &str) -> Option<(String, u32, bool)> {
     let address = tauri::Url::parse(address).ok()?;
     let part = |name: &str| {
         let mut pairs = address.query_pairs();
@@ -35,7 +37,7 @@ pub fn asked(address: &str) -> Option<(String, u32)> {
         .ok()
         .filter(|size| SIZES.contains(size))?;
     crate::fileops::ordinary(&path)?;
-    Some((path, size))
+    Some((path, size, part("thumb").as_deref() == Some("1")))
 }
 
 /// One picture's place: empty until it has been made.
@@ -87,11 +89,19 @@ impl Icons {
 }
 
 /// A PNG of pixels as the shell gives them: rows from the top, each pixel
-/// blue, green, red, alpha, the colours already multiplied by alpha.
-pub fn png(width: u32, height: u32, shell: &[u8]) -> Result<Vec<u8>, String> {
+/// blue, green, red, alpha. An icon's colours are already multiplied by
+/// alpha; a `thumbnail`'s are not (seen with a half see-through picture). A
+/// thumbnail with no alpha anywhere is one of a format without transparency,
+/// which comes with its alpha unset: it is written opaque.
+pub fn png(width: u32, height: u32, shell: &[u8], thumbnail: bool) -> Result<Vec<u8>, String> {
+    let opaque = thumbnail && shell.chunks_exact(4).all(|pixel| pixel[3] == 0);
     let pixels: Vec<u8> = shell
         .chunks_exact(4)
         .flat_map(|pixel| {
+            if thumbnail {
+                let alpha = if opaque { 255 } else { pixel[3] };
+                return [pixel[2], pixel[1], pixel[0], alpha];
+            }
             let alpha = pixel[3] as u32;
             // PNG keeps colour and alpha apart: divided back, rounded.
             let straight = |colour: u8| match alpha {
@@ -118,10 +128,12 @@ pub fn png(width: u32, height: u32, shell: &[u8]) -> Result<Vec<u8>, String> {
     Ok(file)
 }
 
-/// The icon Windows shows for the file or folder at `path`, `size` pixels
-/// square, as a PNG. Asks the shell, which may read the file: call it off the
-/// main thread.
-pub fn shell(path: &str, size: u32) -> Result<Vec<u8>, String> {
+/// The picture Windows shows for the file or folder at `path`, as a PNG: its
+/// icon, `size` pixels square, or with `thumbnail` a picture of what is in
+/// it, fitted within `size` pixels, and the icon where Windows has none.
+/// Asks the shell, which may read the file and, for a thumbnail, runs the
+/// handler Windows has for its type: call it off the main thread.
+pub fn shell(path: &str, size: u32, thumbnail: bool) -> Result<Vec<u8>, String> {
     // SAFETY: balanced by the `CoUninitialize` below when it succeeded. A
     // thread already set up another way is used as it is.
     let ours = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
@@ -130,9 +142,16 @@ pub fn shell(path: &str, size: u32) -> Result<Vec<u8>, String> {
         let item: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(path), None).map_err(|e| e.message())?;
         let side = size as i32;
-        let bitmap = item
-            .GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY)
-            .map_err(|e| e.message())?;
+        let image = |which| item.GetImage(SIZE { cx: side, cy: side }, which);
+        // Asked for apart, not as "whichever there is": the two come with
+        // their colours in different forms, and `png` must know which.
+        let thumbnail = thumbnail
+            .then(|| image(SIIGBF_THUMBNAILONLY).ok())
+            .flatten();
+        let (bitmap, thumbnail) = match thumbnail {
+            Some(bitmap) => (bitmap, true),
+            None => (image(SIIGBF_ICONONLY).map_err(|e| e.message())?, false),
+        };
         // SAFETY: `bitmap` is ours until the `DeleteObject` below; the
         // buffers handed to GDI are as large as the sizes given with them.
         let mut shape = BITMAP::default();
@@ -174,7 +193,7 @@ pub fn shell(path: &str, size: u32) -> Result<Vec<u8>, String> {
         if rows != height || rows == 0 {
             return Err(format!("The icon could not be read: {path}"));
         }
-        png(width as u32, height as u32, &pixels)
+        png(width as u32, height as u32, &pixels, thumbnail)
     })();
     if ours {
         // SAFETY: pairs with the successful `CoInitializeEx` above.
@@ -211,7 +230,7 @@ mod tests {
         ]
         .concat();
 
-        let (width, height, pixels) = decoded(&png(2, 2, &shell).unwrap());
+        let (width, height, pixels) = decoded(&png(2, 2, &shell, false).unwrap());
 
         assert_eq!((width, height), (2, 2));
         let straight = [
@@ -228,17 +247,20 @@ mod tests {
     fn an_address_names_a_path_and_a_size() {
         let address = "icon://localhost/?path=C%3A%5CUsers%5Cme%5Ca%20b.txt&size=16";
 
-        assert_eq!(asked(address), Some(("C:\\Users\\me\\a b.txt".into(), 16)));
+        assert_eq!(
+            asked(address),
+            Some(("C:\\Users\\me\\a b.txt".into(), 16, false))
+        );
         // The form the webview on Windows uses for the same scheme.
         let http = "http://icon.localhost/?path=D%3A%5CPhim%20%E1%BA%A3nh&size=32";
-        assert_eq!(asked(http), Some(("D:\\Phim ảnh".into(), 32)));
+        assert_eq!(asked(http), Some(("D:\\Phim ảnh".into(), 32, false)));
     }
 
     #[test]
     fn an_address_may_ask_for_the_sizes_the_grid_draws() {
         for size in [48, 96] {
             let address = format!("icon://localhost/?path=C%3A%5Ca.txt&size={size}");
-            assert_eq!(asked(&address), Some(("C:\\a.txt".into(), size)));
+            assert_eq!(asked(&address), Some(("C:\\a.txt".into(), size, false)));
         }
     }
 
@@ -287,6 +309,101 @@ mod tests {
         assert_eq!(first, again);
         icons.get("C:\\Users\\me\\a.txt", 32, make).unwrap();
         assert_eq!(made.get(), 2);
+    }
+
+    #[test]
+    fn an_address_may_ask_for_a_thumbnail() {
+        let plain = "icon://localhost/?path=C%3A%5Ca.jpg&size=192";
+        assert_eq!(asked(plain), Some(("C:\\a.jpg".into(), 192, false)));
+
+        // `v` only makes a changed file a new address.
+        let thumb = "http://icon.localhost/?path=C%3A%5Ca.jpg&size=96&thumb=1&v=1700000000";
+        assert_eq!(asked(thumb), Some(("C:\\a.jpg".into(), 96, true)));
+
+        let other = "icon://localhost/?path=C%3A%5Ca.jpg&size=96&thumb=0";
+        assert_eq!(asked(other), Some(("C:\\a.jpg".into(), 96, false)));
+    }
+
+    #[test]
+    fn a_thumbnail_with_no_alpha_at_all_is_opaque() {
+        // From a format without transparency: colour, alpha unset.
+        let shell = [[0, 0, 255, 0], [10, 20, 30, 0]].concat();
+
+        let (_, _, pixels) = decoded(&png(2, 1, &shell, true).unwrap());
+
+        assert_eq!(pixels, [[255, 0, 0, 255], [30, 20, 10, 255]].concat());
+        // A black picture is a picture too: a frame of a film, say.
+        let (_, _, black) = decoded(&png(2, 1, &[0; 8], true).unwrap());
+        assert_eq!(black, [[0, 0, 0, 255], [0, 0, 0, 255]].concat());
+        // Its colours are as they come, not divided by alpha as an icon's.
+        let (_, _, glass) = decoded(&png(1, 1, &[0, 0, 100, 128], true).unwrap());
+        assert_eq!(glass, [100, 0, 0, 128]);
+        // An icon with nothing drawn stays clear.
+        let (_, _, clear) = decoded(&png(2, 1, &[0; 8], false).unwrap());
+        assert_eq!(clear, [0; 8]);
+    }
+
+    /// A file in a folder of its own in the temp folder: tests run side by
+    /// side, and each removes its folder when it is done.
+    fn scratch(name: &str, content: &[u8]) -> std::path::PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("explorer-thumbs-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name);
+        std::fs::write(&file, content).unwrap();
+        file
+    }
+
+    #[test]
+    fn the_shell_gives_a_picture_file_its_thumbnail() {
+        // Red all over, twice as wide as tall.
+        let red = png(200, 100, &[0, 0, 255, 255].repeat(200 * 100), false).unwrap();
+        let file = scratch("red.png", &red);
+
+        let (width, height, pixels) = decoded(&shell(&file.to_string_lossy(), 96, true).unwrap());
+
+        assert!(width > height && width <= 96, "{width} x {height}");
+        let middle = ((height / 2 * width + width / 2) * 4) as usize;
+        assert_eq!(pixels[middle..middle + 4], [255, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_without_a_thumbnail_gets_its_icon_instead() {
+        let file = scratch("plain.txt", b"words");
+
+        let (width, height, pixels) = decoded(&shell(&file.to_string_lossy(), 96, true).unwrap());
+
+        assert!(width > 0 && height > 0);
+        assert!(pixels.chunks(4).any(|pixel| pixel[3] > 0));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_see_through_picture_keeps_its_colour_in_its_thumbnail() {
+        // Dark red, half see-through, all over; as the shell would give it.
+        let glass = png(96, 96, &[0, 0, 50, 128].repeat(96 * 96), false).unwrap();
+        let file = scratch("glass.png", &glass);
+
+        let (width, height, pixels) = decoded(&shell(&file.to_string_lossy(), 96, true).unwrap());
+
+        let middle = ((height / 2 * width + width / 2) * 4) as usize;
+        let [red, green, blue, alpha] = pixels[middle..middle + 4] else {
+            panic!()
+        };
+        assert!(
+            red.abs_diff(100) <= 3 && green == 0 && blue == 0 && alpha.abs_diff(128) <= 3,
+            "{:?}",
+            &pixels[middle..middle + 4]
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_has_no_thumbnail() {
+        let missing = std::env::temp_dir().join("explorer-icons-no-such-file.png");
+
+        assert!(shell(&missing.to_string_lossy(), 96, true).is_err());
     }
 
     #[test]
@@ -352,7 +469,7 @@ mod tests {
 
         for size in SIZES {
             let (width, height, pixels) =
-                decoded(&shell(&program.to_string_lossy(), size).unwrap());
+                decoded(&shell(&program.to_string_lossy(), size, false).unwrap());
 
             assert_eq!((width, height), (size, size));
             // Something to see: at least one pixel that is not clear.
@@ -364,6 +481,6 @@ mod tests {
     fn a_file_that_is_not_there_has_no_icon() {
         let missing = std::env::temp_dir().join("explorer-icons-no-such-file.txt");
 
-        assert!(shell(&missing.to_string_lossy(), 16).is_err());
+        assert!(shell(&missing.to_string_lossy(), 16, false).is_err());
     }
 }
