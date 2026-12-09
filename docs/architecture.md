@@ -650,8 +650,8 @@ Everything else (the grid's cell size, the keys, how columns scroll) is decided 
 | 2 | Grid view | 1 | done |
 | 3 | Thumbnails in the grid | 1, 2 | done |
 | 4 | The view is kept in the session | 2 | done |
-| 5 | Miller columns | 1 | next |
-| 6 | Hidden and system entries | — | |
+| 5 | Miller columns | 1 | done, see "Slice 5: Miller columns" |
+| 6 | Hidden and system entries | — | next |
 
 Slice 1 comes first because it carries the unknown: how long the shell takes to hand over an icon, and whether a picture per row keeps a 100k-file folder scrolling as measured in assumption 8. It starts with that measurement. If a cold icon costs more than about 20 ms, or scrolling frames go over 16 ms, slices 1–3 are re-planned: icons by file type only, asked from the shell without touching the file, and thumbnails behind an explicit queue.
 
@@ -753,9 +753,30 @@ A tab left as a grid is a grid after a restart. Switching a tab's view saves the
 
 - **The file:** each pane gains a list `views` beside `tabs`, one name per tab in the same order: `{"tabs":["C:\\Users",null],"views":["grid","details"],"front":0}`.
 - **The version stays 1.** `views` is optional when read (`#[serde(default)]` in `session::Pane`), so a file from before this slice loads as it did, every tab in details, and an older build reading a newer file skips the list. Trade-off: two lists that must stay in step, each kept so in one place (`kept` in `Pane` when saving, `sane` when loading), against a tab as an object, which would have needed a new version and dropped the sessions already on disk.
-- **The core keeps `views` as it comes and does not judge it** (`serde_json::Value`): a list of the wrong things, or not a list at all, still loads the tabs. The page judges, in `sane`: anything but `"grid"` is details. So a view this build does not know (a later build's, or a hand edit) costs that tab its view, not the session. A tab the loader drops takes its view with it.
+- **The core keeps `views` as it comes and does not judge it** (`serde_json::Value`): a list of the wrong things, or not a list at all, still loads the tabs. The page judges, in `sane`: anything but a view it knows (`"grid"`, and since slice 5 `"columns"`) is details. So a view this build does not know (a later build's, or a hand edit) costs that tab its view, not the session. A tab the loader drops takes its view with it.
 
 Checked in the running app: the session file written before this slice opened as before, in details, with no error; a grid tab and a details tab were written as `"views":["grid","details"]`; after the app was closed and started again both came back as left (cells in one, rows in the other).
+
+### Slice 5: Miller columns (2026-12-09)
+
+Ctrl+3, or the Columns button, shows the tab's folder as a column: the folders above it as columns to its left, each with the folder on the way marked, and the contents of the folder selected in it as a column to its right. Right goes into the selected folder, Left to the folder above with the folder just left selected; a click on an entry in another column makes that column the tab's, with the entry selected. One `/implement`, not the two the slicing guessed.
+
+- **The column with the keyboard is the tab's folder.** The address, Back, the session, the folder the core watches and the folder the other pane sends to are that folder, as in the other views; Right, Left and a click in another column are `go`, the same call as opening a folder, with the entry to select on arrival. So selection, rename, delete, new folder, copy, cut, paste, send, search and F5 are the code the other views use, untouched. **This is not the slice's first sketch**, which had the address show the deepest folder: the deepest column here is a look into the selected folder, and the address names the folder that Delete, paste and new folder act on. Trade-off: one more Right than Finder to act inside the folder being looked at.
+- **The other columns are listed by the page** with `list_dir`, into a small map kept in `Tab` (`beside`), holding only the folders on screen: the folders above are asked once and again only when new; the selected folder is asked after it has been selected for 150 ms (`NEXT_PAUSE`), so holding Down lists only the folder stopped on.
+- **They can be stale.** The core watches the tab's folder only. The columns beside it are listed again on F5; a folder that leaves the screen and comes back is listed again. Trade-off: a file another program makes in a folder above shows after F5, against the core watching several folders per pane.
+- **A folder above that cannot be listed is left out**, with no error line: it is context, not the folder asked for.
+- **One width, 220 px** (`COLUMN`), names cut with an ellipsis, each column a react-virtuoso `Virtuoso`, so only the rows in view are in the page. The list scrolls sideways to its end whenever the columns change, which keeps the tab's column and the one after it in view. Trade-off: scrolling left by hand to look at a folder above lasts until the next move.
+- **The keyboard stays with the list**, not with a column: a click focuses the column's own scroller, and the list takes the focus back (a rename field keeps it). Columns come and go as folders are opened; the list does not.
+- **Search** shows its hits as the one column, each hit's folder in its tooltip; Left and Right do nothing there.
+- **The session:** `"columns"` is a view name `sane` accepts; a build from before this slice opens such a tab in details (slice 4's rule).
+
+Measured in the debug build, on the 100,000-file folder as a column: 20 rows in the page; 300 frames scrolling 100 px a frame and 300 jumping 8,665 px a frame both at a median of 8.3 ms, none over 16 ms, the same as details. From a Right or Left key press to the column drawn: 15–30 ms on local folders (170 ms the first time after the view is entered, when nine folders above are listed). The re-plan trigger (over 16 ms median, or over 100 ms a move) did not fire.
+
+Checked in the running app: the look (screenshot: three columns in view of ten, the folder on the way marked paler than the selection); Right three times and Left three times with real key presses, the address and the keyboard's column right after each, that column in view each time; a file renamed with F2 and another deleted in a column, both done on disk; a click in the next column and in one two to the left; a search as one column and the columns back after it; closed and started again, the tab came back in columns.
+
+Known limit, found in review and left open: every column is a `list_dir`, and the core remembers only the last 8 folders listed (`Listed::KEPT` in `src-tauri/src/lib.rs`) when it decides where a paste or a send may go. Eight or more columns deep, the columns push the tab's own folder out of that list. A folder the core watches is still accepted, so this bites only in a folder that cannot be watched (some network shares): a paste there is refused with "Not a folder that is open here" until the folder is opened again in details. The fix is in the core (keep more, or do not note a column's listing), which this slice did not touch.
+
+Not checked: network folders (a slow share would make each new column wait on its listing), a path deeper than about ten folders by eye.
 
 ## Deferred
 
