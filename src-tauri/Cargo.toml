@@ -37,6 +37,7 @@ windows-sys = { version = "0.61", features = [
 # interfaces, which `windows-sys` does not have.
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_DataExchange",
@@ -44,6 +45,9 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
 ] }
 tauri-plugin-single-instance = "2"
+
+# Also in the lock file through Tauri: the shell hands icons over as pixels.
+png = "0.18"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

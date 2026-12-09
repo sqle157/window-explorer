@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod fileops;
+pub mod icons;
 pub mod indexer;
 pub mod listing;
 pub mod search;
@@ -350,6 +351,34 @@ pub fn run() {
         .manage(Searches::default())
         .manage(Listed::default())
         .manage(Watching::default())
+        .manage(icons::Icons::default())
+        // Pictures only: an icon of a full, plain path at a size in
+        // `icons::SIZES`. Anything else is refused.
+        .register_asynchronous_uri_scheme_protocol("icon", |context, request, responder| {
+            use tauri::Manager;
+            let answer = |status: u16, body: Vec<u8>| {
+                tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", "image/png")
+                    // Rows are remade as the list scrolls: without this the
+                    // page asks again for every one of them.
+                    .header("Cache-Control", if status == 200 { "private, max-age=600" } else { "no-store" })
+                    .body(body)
+                    .unwrap_or_default()
+            };
+            let Some((path, size)) = icons::asked(&request.uri().to_string()) else {
+                return responder.respond(answer(400, Vec::new()));
+            };
+            let app = context.app_handle().clone();
+            // Off the main thread: the shell may read the file.
+            tauri::async_runtime::spawn_blocking(move || {
+                let picture = app.state::<icons::Icons>().get(&path, size, icons::shell);
+                responder.respond(match picture {
+                    Ok(picture) => answer(200, picture.to_vec()),
+                    Err(_) => answer(404, Vec::new()),
+                });
+            });
+        })
         .setup(|_| {
             // Off the main thread: the UAC prompt can sit unanswered for as
             // long as it likes without holding up the window.

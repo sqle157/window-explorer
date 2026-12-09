@@ -23,7 +23,7 @@ pub fn deletable(path: &str) -> Result<&Path, String> {
 }
 
 /// The path, if it is a full one in a form this module acts on.
-fn ordinary(path: &str) -> Option<&Path> {
+pub(crate) fn ordinary(path: &str) -> Option<&Path> {
     let target = Path::new(path);
     // `C:\Windows\..` is a drive too: refused as written, never resolved.
     let plain = !target
