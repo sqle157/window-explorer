@@ -14,8 +14,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::HSTRING;
 
-/// The sizes served, in pixels: a row's icon, and the same on a scaled display.
-pub const SIZES: [u32; 2] = [16, 32];
+/// The sizes served, in pixels: a row's icon and a grid cell's, and each of
+/// them on a scaled display.
+pub const SIZES: [u32; 4] = [16, 32, 48, 96];
 
 /// The path and size an address of the `icon` scheme asks for:
 /// `icon://localhost/?path=…&size=…`. None unless the path is a full, plain
@@ -231,6 +232,14 @@ mod tests {
         // The form the webview on Windows uses for the same scheme.
         let http = "http://icon.localhost/?path=D%3A%5CPhim%20%E1%BA%A3nh&size=32";
         assert_eq!(asked(http), Some(("D:\\Phim ảnh".into(), 32)));
+    }
+
+    #[test]
+    fn an_address_may_ask_for_the_sizes_the_grid_draws() {
+        for size in [48, 96] {
+            let address = format!("icon://localhost/?path=C%3A%5Ca.txt&size={size}");
+            assert_eq!(asked(&address), Some(("C:\\a.txt".into(), size)));
+        }
     }
 
     #[test]
