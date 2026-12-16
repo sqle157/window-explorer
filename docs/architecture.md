@@ -1059,8 +1059,8 @@ Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`,
 |---|---|---|---|
 | 1 | An archive opens as a folder | — | done, see "Slice 1: an archive opens as a folder" |
 | 2 | Looking at and opening a file in an archive | 1 | done, see "Slice 2: looking at and opening a file in an archive" |
-| 3 | Copying out of an archive | 1 | next |
-| 4 | The app stays in the tray | — | |
+| 3 | Copying out of an archive | 1 | done, see "Slice 3: copying out of an archive" |
+| 4 | The app stays in the tray | — | next |
 | 5 | The search box on Alt+Space | 4 | |
 | 6 | Win+E | 4 | |
 
@@ -1145,7 +1145,19 @@ Trade-off: with the preview pane open, the first file of an archive is unpacked 
 
 Checked in the running app: picture, video, sound, PDF, code and text out of a zip, `rar`, `7z` and `tgz`; a file over the limit; both kinds of password; Down held through 50 pictures (worst frame 15 ms); a text opened in the editor; a slow one cancelled; the copies gone after a normal quit and after an end by force. Not tried: starting a program from an archive.
 
-For slice 3: pasting from a `tar` can bring links along in the same way.
+### Slice 3: copying out of an archive (2026-12-16)
+
+Ctrl+C and Ctrl+Shift+C work in an archive: into a folder here, into the other pane, and into Explorer.
+
+- **The copy** is the one every paste makes (`fileops::transfer`), with Windows' own progress and questions. `fileops::sources` says what may be copied: what is on the disk, or a plain path into an archive. Moving out of one is refused, also when another program put the cut on the clipboard.
+- **The clipboard holds two lists for entries in an archive.** Explorer takes nothing from a list of paths that lead into one, and does not say so. It takes the shell's own list ("Shell IDList Array"), so that goes beside the paths, which a paste here reads. Trade-off: a program that reads paths only may say the file is not there. Ordinary files keep the one list.
+- **When not everything arrives** the app says so, and names a password and the folder as what it may be. Windows reports the same for both: done, with something left out. Its own error window is off, since for a password it only has "Unspecified error". What did arrive stays, folders that stayed empty too; no empty file is left. Cancelling and skipping say nothing. Telling the causes apart needs a listener for each file (`IFileOperationProgressSink`).
+- **Links in a `tar`:** Windows refused those to a full path, a drive path or a share. One relative to its own place arrives as a link, as it does in Explorer.
+- **Many entries at once** are looked up from their folder: by whole path, 3,000 in a zip took 13 s before the copy began, now 0.7 s. The copy itself is Windows' and takes 26 s for 3,000 selected one by one.
+
+Checked in the running app: zip, `7z`, `rar` and `tgz`, by paste here, with Ctrl+V in an Explorer window, and to the other pane; the mark of a download; a taken name replaced, skipped and cancelled; a 2 GB copy cancelled (nothing partial left, worst frame 10 ms); each kind of password, an old zip's only as far as cancelling Windows' question; an archive as the target. Not tried: a full disk.
+
+Known limit: what is copied from a zip in Explorer cannot be pasted here, since Explorer puts no paths on the clipboard for it.
 
 ## Deferred
 
