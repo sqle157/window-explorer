@@ -4667,17 +4667,33 @@ test.each([
   expect(calls.slice(before)).toEqual([]);
 });
 
-test.each([
-  ["{Control>}c{/Control}", "Copying out"],
-  ["{Control>}{Shift>}c{/Shift}{/Control}", "Copying out"],
-])("%s in an archive says it is not there yet", async (key, says) => {
+test("Ctrl+C in an archive copies what is selected, folders too", async () => {
   const user = await inZip();
-  const before = calls.length;
 
-  await user.keyboard(key);
+  await user.keyboard("{Control>}a{/Control}{Control>}c{/Control}");
 
-  expect(screen.getByRole("alert").textContent).toContain(says);
-  expect(calls.slice(before)).toEqual([]);
+  await waitFor(() => expect(done("copy")).toEqual([["copy", [["in", "b.jpg", "inner.zip"].map((name) => `${ZIP}\\${name}`), false]]]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Ctrl+Shift+C in an archive copies into the other pane's folder, and says why if it cannot", async () => {
+  const user = await inZip();
+  await user.keyboard("{Control>}{Shift>}s{/Shift}{/Control}");
+  await waitFor(() => expect(paneFront("Right").getByText("b.jpg")).toBeTruthy());
+  // The new pane goes up, out of the archive.
+  act(() => paneFront("Right").getByRole("button", { name: "Up" }).click());
+  await waitFor(() => expect(paneFront("Right").getByText("x.txt")).toBeTruthy());
+  await user.click(paneFront("Left").getByText("b.jpg"));
+
+  await sendKey(user, "c");
+
+  await waitFor(() => expect(sent).toEqual([[[`${ZIP}\\b.jpg`], HOME, false]]));
+  expect(paneFront("Left").queryByRole("alert")).toBeNull();
+
+  sendFails = "Not everything was copied out of the archive.";
+  await sendKey(user, "c");
+
+  expect((await paneFront("Left").findByRole("alert")).textContent).toBe(sendFails);
 });
 
 test("the keys act as usual on what a search from an archive finds", async () => {

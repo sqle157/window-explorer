@@ -1184,7 +1184,6 @@ function Tab({
     const packed = listing?.packed && !results;
     if (packed && (e.key === "Delete" || e.key === "F2" || letter === "x" || (letter === "v" && !e.shiftKey) || (letter === "n" && e.shiftKey)))
       setError("An archive is read only: nothing in it can be changed.");
-    else if (packed && letter === "c") setError("Copying out of an archive is not possible yet.");
     else if (e.key === "ArrowDown") move(across(), e.shiftKey);
     else if (e.key === "ArrowUp") move(-across(), e.shiftKey);
     else if (e.key === "ArrowRight" && mode === "grid") move(1, e.shiftKey);
