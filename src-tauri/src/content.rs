@@ -240,8 +240,10 @@ mod tests {
         let address = address(&file.to_string_lossy());
         let piece = answer(&address, Some(&format!("bytes={start}-")));
         let whole = answer(&address, None);
+        let several = answer(&address, Some("bytes=0-1,3-4"));
         std::fs::remove_dir_all(folder).unwrap();
 
+        assert_eq!(several.status(), 404);
         assert_eq!(piece.status(), 206);
         assert_eq!(piece.headers()["Content-Range"], format!("bytes {start}-{}/{len}", start + PIECE - 1));
         assert_eq!(piece.body().len() as u64, PIECE);
