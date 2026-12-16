@@ -124,8 +124,7 @@ async fn open_path(window: tauri::WebviewWindow, path: String) -> Result<(), Str
     use tauri::Manager;
     let (app, owner) = (window.app_handle().clone(), owner(&window)?);
     let file = tauri::async_runtime::spawn_blocking(move || {
-        let file = Path::new(&path);
-        if archive::holding(file).is_some_and(|archive| archive != file) {
+        if archive::inside(Path::new(&path)) {
             return app.state::<unpack::Unpacked>().open(owner, &path);
         }
         openable(&path).map(|file| Some(file.to_path_buf()))
@@ -216,8 +215,7 @@ async fn new_folder(
 /// or moved if `cut`.
 #[tauri::command]
 async fn copy(window: tauri::WebviewWindow, paths: Vec<String>, cut: bool) -> Result<(), String> {
-    let targets = fileops::targets(&paths)
-        .map_err(|refused| refused.replace("deleted", "copied").replace("delete", "copy"))?;
+    let targets = fileops::sources(&paths, cut)?;
     let owner = owner(&window)?;
     tauri::async_runtime::spawn_blocking(move || clipboard::put(owner, &targets, cut))
         .await
@@ -272,9 +270,7 @@ async fn send(
     if !open_here(&listed, &watching, &dest) {
         return Err(format!("Not a folder that is open here: {dest}"));
     }
-    let (did, doing) = if moving { ("moved", "move") } else { ("copied", "copy") };
-    let targets = fileops::targets(&paths)
-        .map_err(|refused| refused.replace("deleted", did).replace("delete", doing))?;
+    let targets = fileops::sources(&paths, moving)?;
     let owner = owner(&window)?;
     tauri::async_runtime::spawn_blocking(move || fileops::transfer(owner, &targets, &dest, moving))
         .await

@@ -2,16 +2,24 @@
 //! writes: a `CF_HDROP` list of paths, and "Preferred DropEffect" saying
 //! whether a paste copies or moves them.
 
+use crate::archive;
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{E_OUTOFMEMORY, GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::System::Com::{
+    CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Ole::ReleaseStgMedium;
+use windows::Win32::UI::Shell::{
+    BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHGetIDListFromObject,
 };
 use windows::core::w;
 
@@ -73,6 +81,42 @@ pub fn moving(effect: Option<u32>) -> bool {
     effect.is_some_and(|effect| effect & MOVE != 0 && effect & COPY == 0)
 }
 
+/// `paths` as the bytes of the shell's own list of items, the only form in
+/// which Explorer takes what is in an archive.
+fn items(paths: &[PathBuf]) -> Result<Vec<u8>, String> {
+    let all = paths.to_vec();
+    let first = paths.first().ok_or("Nothing to copy")?;
+    archive::on_shell(first, move |_| {
+        let mut ids = Vec::new();
+        // SAFETY: plain COM calls on objects created and kept on this thread;
+        // every pointer passed outlives its call. Each id list is freed once,
+        // and the block is read while locked, for no more than its own size.
+        unsafe {
+            let parsed = archive::items(all.iter().map(PathBuf::as_path))?
+                .iter()
+                .try_for_each(|item| {
+                    ids.push(SHGetIDListFromObject(item)? as *const _);
+                    Ok(())
+                });
+            let made = parsed.and_then(|()| SHCreateShellItemArrayFromIDLists(&ids));
+            for id in ids {
+                CoTaskMemFree(Some(id as *const _));
+            }
+            let data: IDataObject = made?.BindToHandler(None, &BHID_DataObject)?;
+            let mut medium = data.GetData(&FORMATETC {
+                cfFormat: items_format() as u16,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            })?;
+            let bytes = read(medium.u.hGlobal);
+            ReleaseStgMedium(&mut medium);
+            bytes.ok_or_else(|| E_OUTOFMEMORY.into())
+        }
+    })
+}
+
 /// The clipboard, open for this process until dropped.
 struct Open;
 
@@ -104,6 +148,12 @@ fn effect_format() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
 }
 
+/// The format id of the shell's list of items.
+fn items_format() -> u32 {
+    // SAFETY: a plain call with a constant string.
+    unsafe { RegisterClipboardFormatW(w!("Shell IDList Array")) }
+}
+
 /// Puts `bytes` on the open clipboard as `format`.
 fn set(_open: &Open, format: u32, bytes: &[u8]) -> Result<(), String> {
     // SAFETY: the block is allocated here with room for `bytes`, written
@@ -128,10 +178,17 @@ fn set(_open: &Open, format: u32, bytes: &[u8]) -> Result<(), String> {
 
 /// What the open clipboard holds as `format`, copied out.
 fn get(_open: &Open, format: u32) -> Option<Vec<u8>> {
-    // SAFETY: the handle is the clipboard's and stays valid while it is
-    // open; it is read while locked, for no more than its own size.
+    // SAFETY: the handle is the clipboard's and stays valid while it is open.
+    unsafe { read(HGLOBAL(GetClipboardData(format).ok()?.0)) }
+}
+
+/// What is in `block`, copied out.
+///
+/// # Safety
+/// `block` must be a valid handle until this returns.
+unsafe fn read(block: HGLOBAL) -> Option<Vec<u8>> {
+    // SAFETY: read while locked, for no more than its own size.
     unsafe {
-        let block = HGLOBAL(GetClipboardData(format).ok()?.0);
         let from = GlobalLock(block) as *const u8;
         if from.is_null() {
             return None;
@@ -145,10 +202,17 @@ fn get(_open: &Open, format: u32) -> Option<Vec<u8>> {
 /// Replaces what is on the clipboard with `paths`, to be copied, or moved if
 /// `cut`. `owner` is the window that then owns the clipboard.
 pub fn put(owner: isize, paths: &[PathBuf], cut: bool) -> Result<(), String> {
+    // Before the clipboard is opened: a large archive takes a while, and other
+    // programs would wait.
+    let packed = paths.iter().any(|path| archive::inside(path));
+    let items = packed.then(|| items(paths)).transpose()?;
     let open = Open::new(owner)?;
     // SAFETY: the clipboard is open.
     unsafe { EmptyClipboard() }.map_err(|e| e.message())?;
     set(&open, CF_HDROP, &pack(paths))?;
+    if let Some(items) = items {
+        set(&open, items_format(), &items)?;
+    }
     set(
         &open,
         effect_format(),
@@ -199,6 +263,92 @@ pub fn clear(owner: isize, held: &Held) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::tests::sample;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::POINTL;
+    use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
+    use windows::Win32::System::Ole::{DROPEFFECT_COPY, IDropTarget, OleInitialize};
+    use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON};
+    use windows::Win32::UI::Shell::{
+        BHID_SFUIObject, IShellItem, SHCreateDataObject, SHCreateItemFromParsingName,
+    };
+    use windows::core::HSTRING;
+
+    /// Drops `bytes`, the shell's list of items, on `folder`: what Explorer
+    /// does with them on a paste, without the clipboard.
+    fn drop_on(folder: &Path, bytes: &[u8]) {
+        // SAFETY: plain COM calls on this thread; every pointer passed
+        // outlives its call, and the data object owns the block set on it.
+        unsafe {
+            OleInitialize(None).unwrap();
+            let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
+            let to = GlobalLock(block) as *mut u8;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+            let _ = GlobalUnlock(block);
+            let data: IDataObject = SHCreateDataObject(None, None, None).unwrap();
+            let format = FORMATETC {
+                cfFormat: items_format() as u16,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT.0,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL.0 as u32,
+            };
+            let medium = STGMEDIUM {
+                tymed: TYMED_HGLOBAL.0 as u32,
+                u: STGMEDIUM_0 { hGlobal: block },
+                pUnkForRelease: Default::default(),
+            };
+            data.SetData(&format, &medium, true).unwrap();
+            let folder: IShellItem =
+                SHCreateItemFromParsingName(&HSTRING::from(folder.as_os_str()), None).unwrap();
+            let target: IDropTarget = folder.BindToHandler(None, &BHID_SFUIObject).unwrap();
+            let mut effect = DROPEFFECT_COPY;
+            target
+                .DragEnter(
+                    &data,
+                    MK_CONTROL | MK_LBUTTON,
+                    POINTL::default(),
+                    &mut effect,
+                )
+                .unwrap();
+            effect = DROPEFFECT_COPY;
+            target
+                .Drop(&data, MK_CONTROL, POINTL::default(), &mut effect)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn explorer_takes_what_was_copied_in_an_archive() {
+        let file = sample("clip-items", "a.zip");
+        let out = file.with_file_name("out");
+        std::fs::create_dir(&out).unwrap();
+
+        let bytes = items(&[file.join("b.txt"), file.join("Phim ảnh")]).unwrap();
+        drop_on(&out, &bytes);
+
+        // The copy may be made after the drop was taken.
+        let there = |path: &str, text: &str| {
+            let start = Instant::now();
+            while std::fs::read_to_string(out.join(path)).ok().as_deref() != Some(text) {
+                assert!(start.elapsed() < Duration::from_secs(10), "{path}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        there("b.txt", "hello");
+        there(r"Phim ảnh\ghi chú.txt", "abc");
+        there(r"Phim ảnh\deep\c.txt", "");
+    }
+
+    #[test]
+    fn what_is_not_in_the_archive_cannot_be_copied() {
+        let file = sample("clip-gone", "a.zip");
+
+        let refused = items(&[file.join("b.txt"), file.join("gone.txt")]);
+
+        assert!(refused.is_err(), "{refused:?}");
+    }
 
     #[test]
     fn a_file_list_survives_the_clipboard_format() {

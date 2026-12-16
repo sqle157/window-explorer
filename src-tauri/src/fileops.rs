@@ -1,17 +1,26 @@
 //! File operations, done by the shell (`IFileOperation`): its Recycle Bin, its
 //! progress and its dialogs, exactly as in Explorer.
 
+use crate::{archive, unpack};
 use std::path::{Component, Path, PathBuf, Prefix};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{E_FAIL, ERROR_CANCELLED, HWND};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD,
-    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+    COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOERRORUI,
+    FOF_WANTNUKEWARNING, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
+    IShellItem, SHCreateItemFromParsingName,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{Error, HSTRING, PCWSTR};
+
+const NOT_MOVED: &str = "An archive is read only: nothing can be moved out of it";
+// shortcut: Windows says the same for every cause; an `IFileOperationProgressSink`
+// hears it for each file, for when people cannot tell which one it was.
+const NOT_ALL: &str = "Not everything was copied out of the archive. A file may be behind a \
+                       password (Ctrl+Enter on the archive opens it with its own program), or \
+                       the folder may be full or not yours to write to.";
 
 /// The path, if it is something `recycle` may be asked to remove: an existing
 /// file or folder named by a full path, and not a whole drive.
@@ -46,6 +55,37 @@ pub fn targets(paths: &[String]) -> Result<Vec<PathBuf>, String> {
     paths
         .iter()
         .map(|path| deletable(path).map(Path::to_path_buf))
+        .collect()
+}
+
+/// What a request to copy `paths`, or to move them if `moving`, may act on:
+/// all of them, or nothing. What is in an archive can be copied only; whether
+/// it is there is for the shell to find out.
+pub fn sources(paths: &[String], moving: bool) -> Result<Vec<PathBuf>, String> {
+    let (did, doing) = if moving {
+        ("moved", "move")
+    } else {
+        ("copied", "copy")
+    };
+    if paths.is_empty() {
+        return Err(format!("Nothing to {doing}"));
+    }
+    paths
+        .iter()
+        .map(|path| {
+            let packed = archive::inside(Path::new(path));
+            if packed && moving {
+                return Err(NOT_MOVED.into());
+            }
+            let source = if packed {
+                unpack::packed(path).map(|(entry, _)| entry)
+            } else {
+                deletable(path)
+            };
+            source
+                .map(Path::to_path_buf)
+                .map_err(|_| format!("Not a file or folder that can be {did}: {path}"))
+        })
         .collect()
 }
 
@@ -165,7 +205,7 @@ fn new_folder_with(
 /// Copies or moves `sources` into the folder `dest` as one shell operation.
 /// A copy into the folder a source is already in gets a new name; a move
 /// there is left out. `Ok(false)`: cancelled in a shell dialog, or nothing
-/// was left to do.
+/// was left to do. Sources in an archive can be copied, not moved.
 pub fn transfer(
     owner: isize,
     sources: &[PathBuf],
@@ -190,12 +230,16 @@ fn transfer_with(
 ) -> Result<bool, String> {
     let folder = ordinary(dest)
         .filter(|folder| folder.is_dir())
-        .ok_or_else(|| match crate::archive::holding(Path::new(dest)) {
+        .ok_or_else(|| match archive::holding(Path::new(dest)) {
             Some(_) => format!("An archive is read only: nothing can be put into {dest}"),
             None => format!("Not a folder that can be pasted into: {dest}"),
         })?;
     if sources.is_empty() {
         return Err("Nothing to paste".into());
+    }
+    let packed = sources.iter().any(|source| archive::inside(source));
+    if packed && moving {
+        return Err(NOT_MOVED.into());
     }
     // Windows names ignore capitals, and so must "the same folder".
     let lower = |path: &Path| path.to_string_lossy().to_lowercase();
@@ -221,8 +265,10 @@ fn transfer_with(
             items,
             dest: folder.to_path_buf(),
             moving,
+            packed,
         },
-        flags,
+        // Windows' own window has no words for what goes wrong in an archive.
+        if packed { flags | FOF_NOERRORUI } else { flags },
     )
 }
 
@@ -270,6 +316,8 @@ enum Operation {
         items: Vec<(PathBuf, Option<String>)>,
         dest: PathBuf,
         moving: bool,
+        /// Some of them are in an archive.
+        packed: bool,
     },
 }
 
@@ -316,17 +364,23 @@ fn run(owner: isize, operation: Operation, flags: FILEOPERATION_FLAGS) -> Result
                         items,
                         dest,
                         moving,
+                        packed,
                     } => {
                         let dest = item(dest)?;
-                        for (source, name) in items {
-                            let source = item(source)?;
+                        let paths = items.iter().map(|(source, _)| source.as_path());
+                        let sources = if *packed {
+                            archive::items(paths)?
+                        } else {
+                            paths.map(item).collect::<Result<_, _>>()?
+                        };
+                        for (source, (_, name)) in sources.iter().zip(items) {
                             // Null: the name it has.
                             let name = name.as_ref().map(HSTRING::from);
                             let name = name.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
                             if *moving {
-                                shell.MoveItem(&source, &dest, name, None)?;
+                                shell.MoveItem(source, &dest, name, None)?;
                             } else {
-                                shell.CopyItem(&source, &dest, name, None)?;
+                                shell.CopyItem(source, &dest, name, None)?;
                             }
                         }
                     }
@@ -335,6 +389,12 @@ fn run(owner: isize, operation: Operation, flags: FILEOPERATION_FLAGS) -> Result
                 // A cancelled dialog shows up here, sometimes as an error
                 // from the call above as well: it is not a failure.
                 if shell.GetAnyOperationsAborted()?.as_bool() {
+                    let cancelled = [COPYENGINE_E_USER_CANCELLED, ERROR_CANCELLED.to_hresult()];
+                    let packed = matches!(operation, Operation::Transfer { packed: true, .. });
+                    // Out of an archive, a file that could not be read as well.
+                    if packed && !matches!(&performed, Err(e) if cancelled.contains(&e.code())) {
+                        return Err(Error::new(E_FAIL, NOT_ALL));
+                    }
                     return Ok(false);
                 }
                 performed.map(|()| true)
@@ -352,6 +412,8 @@ fn run(owner: isize, operation: Operation, flags: FILEOPERATION_FLAGS) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::tests::{locked, sample, tar};
+    use crate::listing::tests::temp;
     use std::fs;
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::UI::Shell::{FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT};
@@ -752,5 +814,161 @@ mod tests {
         assert_ne!(result, Ok(true));
         assert!(file.exists());
         drop(held);
+    }
+
+    /// An empty folder beside `archive`.
+    fn beside(archive: &Path) -> PathBuf {
+        let out = archive.with_file_name("out");
+        fs::create_dir(&out).unwrap();
+        out
+    }
+
+    #[test]
+    fn files_and_folders_are_copied_out_of_a_zip() {
+        let file = sample("copy-out", "a.zip");
+        let before = fs::read(&file).unwrap();
+        let out = beside(&file);
+
+        let done = transfer_quietly(&[file.join("b.txt"), file.join("Phim ảnh")], &out, false);
+
+        assert_eq!(done, Ok(true));
+        assert_eq!(names(&out), ["Phim ảnh", "b.txt"]);
+        assert_eq!(fs::read_to_string(out.join("b.txt")).unwrap(), "hello");
+        let folder = out.join("Phim ảnh");
+        assert_eq!(
+            fs::read_to_string(folder.join("ghi chú.txt")).unwrap(),
+            "abc"
+        );
+        assert!(folder.join("deep").join("c.txt").is_file());
+        assert_eq!(fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn a_folder_is_copied_out_of_a_7z_or_a_tar() {
+        let dir = temp("copy-out-formats");
+        fs::create_dir(dir.join("in")).unwrap();
+        fs::write(dir.join("in").join("one.txt"), "1").unwrap();
+        for name in ["a.7z", "a.tar", "a.tgz"] {
+            let made = std::process::Command::new(r"C:\Windows\System32\tar.exe")
+                .args(["-a", "-c", "-f", name, "in"])
+                .current_dir(&dir)
+                .status()
+                .unwrap();
+            assert!(made.success(), "{name}");
+            let out = beside(&dir.join(name));
+
+            let done = transfer_quietly(&[dir.join(name).join("in")], &out, false);
+
+            assert_eq!(done, Ok(true), "{name}");
+            let copy = out.join("in").join("one.txt");
+            assert_eq!(fs::read_to_string(copy).unwrap(), "1", "{name}");
+            fs::remove_dir_all(&out).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_copy_out_that_a_password_stops_says_so_and_leaves_no_empty_file() {
+        let dir = temp("copy-out-locked");
+        let file = dir.join("a.zip");
+        fs::write(
+            &file,
+            locked(&[("in/secret.txt", &[7; 40]), ("in/open.txt", b"x")]),
+        )
+        .unwrap();
+        let out = beside(&file);
+
+        let refused = transfer_quietly(&[file.join("in")], &out, false).unwrap_err();
+
+        assert!(refused.contains("password"), "{refused}");
+        assert_eq!(names(&out.join("in")), ["open.txt"]);
+    }
+
+    #[test]
+    fn a_copy_out_into_a_folder_that_takes_nothing_says_it_may_be_the_folder() {
+        let file = sample("copy-out-denied", "a.zip");
+        let out = beside(&file);
+        let rule = |change: [&str; 2]| {
+            let done = std::process::Command::new(r"C:\Windows\System32\icacls.exe")
+                .arg(&out)
+                .args(change)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        // Everyone: no new files, no new folders.
+        rule(["/deny", "*S-1-1-0:(WD,AD)"]);
+
+        let done = transfer_quietly(&[file.join("b.txt")], &out, false);
+
+        rule(["/remove:d", "*S-1-1-0"]);
+        assert!(names(&out).is_empty());
+        let refused = done.unwrap_err();
+        assert!(refused.contains("not yours to write to"), "{refused}");
+    }
+
+    #[test]
+    fn nothing_is_moved_out_of_an_archive() {
+        let file = sample("move-out", "a.zip");
+        let out = beside(&file);
+        let plain = file.with_file_name("plain.txt");
+        fs::write(&plain, "x").unwrap();
+
+        let refused =
+            transfer_quietly(&[plain.clone(), file.join("b.txt")], &out, true).unwrap_err();
+
+        assert!(refused.contains("read only"), "{refused}");
+        assert!(names(&out).is_empty());
+        assert!(plain.exists());
+        // The archive itself is a file like any other.
+        assert_eq!(transfer_quietly(&[file.clone()], &out, true), Ok(true));
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn what_may_be_copied_is_on_the_disk_or_in_an_archive() {
+        let file = sample("sources", "a.zip");
+        let text = |path: PathBuf| path.to_string_lossy().into_owned();
+        let (entry, folder) = (text(file.join("b.txt")), text(file.join("Phim ảnh")));
+        let whole = text(file.clone());
+        let good = [whole.clone(), entry.clone(), folder];
+
+        let found = sources(&good, false).unwrap();
+
+        assert_eq!(found, good.map(PathBuf::from));
+        assert!(sources(&[whole], true).is_ok());
+        let refused = sources(&[entry.clone()], true).unwrap_err();
+        assert!(refused.contains("read only"), "{refused}");
+        for bad in [
+            text(file.join("..").join("b.txt")),
+            text(file.join("NUL")),
+            text(file.with_file_name("gone.txt")),
+            r"a.zip\b.txt".into(),
+            format!(r"\\?\{entry}"),
+        ] {
+            let refused = sources(&[entry.clone(), bad.clone()], false).unwrap_err();
+            assert!(refused.contains("copied"), "{bad}: {refused}");
+        }
+        assert!(sources(&[], false).is_err());
+    }
+
+    #[test]
+    fn a_link_copied_out_of_a_tar_brings_nothing_from_elsewhere() {
+        let dir = temp("copy-out-link");
+        let secret = dir.join("secret.txt");
+        fs::write(&secret, "secret").unwrap();
+        let target = secret.to_string_lossy().replace('\\', "/");
+        let file = dir.join("a.tar");
+        fs::write(
+            &file,
+            tar(&[("in/ok.txt", None), ("in/link.txt", Some(&target))]),
+        )
+        .unwrap();
+        let out = beside(&file);
+
+        let done = transfer_quietly(&[file.join("in")], &out, false);
+
+        assert!(done.is_err(), "{done:?}");
+        assert_eq!(names(&out.join("in")), ["ok.txt"]);
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "secret");
     }
 }

@@ -17,7 +17,8 @@ use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION,
     FOF_NOERRORUI, FOF_SILENT, FileOperation, IEnumShellItems, IFileOperation, IShellItem,
-    IShellItem2, SHCreateItemFromParsingName, SIGDN_PARENTRELATIVEPARSING,
+    IShellItem2, SHCreateItemFromParsingName, SHCreateItemFromRelativeName,
+    SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -37,13 +38,18 @@ pub fn holding(path: &Path) -> Option<&Path> {
     })
 }
 
+/// Whether `path` is in an archive, and not one itself.
+pub fn inside(path: &Path) -> bool {
+    holding(path).is_some_and(|archive| archive != path)
+}
+
 /// What is in `dir`, an archive or a folder in one, in no order.
 pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
     on_shell(dir, read).map_err(io::Error::other)
 }
 
 /// Does `work` on `path`, in an archive, with the shell.
-fn on_shell<T: Send + 'static>(
+pub(crate) fn on_shell<T: Send + 'static>(
     path: &Path,
     work: impl FnOnce(&Path) -> windows::core::Result<T> + Send + 'static,
 ) -> Result<T, String> {
@@ -69,6 +75,29 @@ fn on_shell<T: Send + 'static>(
         })
     });
     worker.join().map_err(|_| "Reading the archive failed")?
+}
+
+/// The shell's items for `paths`, entries of archives. For a thread with COM.
+pub(crate) fn items<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> windows::core::Result<Vec<IShellItem>> {
+    // By its whole path each takes 4 ms: 13 s for 3,000, not under 1 s.
+    let mut open: Option<(&Path, IShellItem)> = None;
+    let mut items = Vec::new();
+    for path in paths {
+        let folder = path.parent().unwrap_or(path);
+        // SAFETY: plain calls; every name passed outlives its call.
+        unsafe {
+            let from = match open.take() {
+                Some((at, from)) if at == folder => from,
+                _ => SHCreateItemFromParsingName(&HSTRING::from(folder.as_os_str()), None)?,
+            };
+            let name = HSTRING::from(path.file_name().unwrap_or_default());
+            items.push(SHCreateItemFromRelativeName(&from, &name, None)?);
+            open = Some((folder, from));
+        }
+    }
+    Ok(items)
 }
 
 /// Copies `file`, in an archive, into the folder `to`. With a `limit` on the
@@ -228,6 +257,19 @@ pub(crate) mod tests {
         out.extend(at.to_le_bytes());
         out.extend([0; 2]);
         out
+    }
+
+    /// `zip`, with the first file marked as behind a password.
+    pub(crate) fn locked(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut locked = zip(files);
+        // The flag for it, where the file is and in the index.
+        let index = locked
+            .windows(4)
+            .position(|four| four == b"PK\x01\x02")
+            .unwrap();
+        locked[6] |= 1;
+        locked[index + 8] |= 1;
+        locked
     }
 
     /// A tar of these, each a file holding `x`, or a link to what it names.
@@ -421,6 +463,27 @@ pub(crate) mod tests {
         assert!(list_dir(Some(&dir.join("gone.zip")), false).is_err());
         let file = sample("unreadable-folder", "a.zip");
         assert!(list_dir(Some(&file.join("gone")), false).is_err());
+    }
+
+    #[test]
+    fn many_entries_are_found_without_opening_the_archive_for_each() {
+        let file = temp("many").join("a.zip");
+        let names: Vec<String> = (0..2000).map(|n| format!("in/{n}.txt")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (&name[..], &b"x"[..])).collect();
+        fs::write(&file, zip(&files)).unwrap();
+        let paths: Vec<PathBuf> = names
+            .iter()
+            .map(|name| file.join(name.replace('/', "\\")))
+            .collect();
+        let start = std::time::Instant::now();
+
+        let found = on_shell(&file, move |_| {
+            items(paths.iter().map(PathBuf::as_path)).map(|items| items.len())
+        });
+
+        assert_eq!(found, Ok(2000));
+        // Each by its whole path: about 8 s.
+        assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
     }
 
     #[test]

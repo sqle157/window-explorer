@@ -131,8 +131,8 @@ impl Unpacked {
     }
 }
 
-/// The file `path` names in an archive, and the archive.
-fn packed(path: &str) -> Result<(&Path, &Path), String> {
+/// The entry `path` names in an archive, and the archive.
+pub(crate) fn packed(path: &str) -> Result<(&Path, &Path), String> {
     fileops::ordinary(path)
         .and_then(|file| {
             Some((
@@ -175,7 +175,7 @@ fn discard(folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::tests::{sample, tar, zip};
+    use crate::archive::tests::{locked, sample, tar, zip};
     use crate::listing::tests::temp;
     use std::os::windows::fs::OpenOptionsExt;
 
@@ -450,15 +450,7 @@ mod tests {
     #[test]
     fn a_file_behind_a_password_says_so_in_a_preview() {
         let dir = temp("unpack-locked");
-        let mut locked = zip(&[("a.txt", &[7; 40])]);
-        // The flag for it, where the file is and in the index.
-        let index = locked
-            .windows(4)
-            .position(|four| four == b"PK\x01\x02")
-            .unwrap();
-        locked[6] |= 1;
-        locked[index + 8] |= 1;
-        fs::write(dir.join("a.zip"), locked).unwrap();
+        fs::write(dir.join("a.zip"), locked(&[("a.txt", &[7; 40])])).unwrap();
         let unpacked = beside(&dir.join("x"));
         let path = text(&dir.join("a.zip").join("a.txt"));
 
