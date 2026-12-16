@@ -826,7 +826,7 @@ Everything else (the size of the overlay, the side the pane is on, the limits in
 | 3 | Text and code, uncoloured | 1 | done, see "Slice 3: text and code in Quick Look" |
 | 4 | Code colours | 3 | done, see "Slice 4: code colours" |
 | 5 | The preview pane | 1 | done, see "Slice 5: the preview pane" |
-| 6 | The pane is kept in the session | 5 | next |
+| 6 | The pane is kept in the session | 5 | done, see "Slice 6: the pane is kept in the session" |
 
 Slice 1 comes first because it carries the unknown: whether WebView2 plays and seeks a video, and opens its PDF viewer in a frame, from a scheme the app serves. It starts by trying both by hand with a throwaway page, and writes down the answer, the time to the first frame of a video over 1 GB and the app's memory while it plays. If seeking does not work or a large file is read whole, slice 2 is re-planned around a server on the loopback address or WebView2's folder mapping; if the PDF viewer does not open, PDF shows its large thumbnail instead, or pdf.js is weighed as a dependency. Pictures and text do not depend on the answer.
 
@@ -1007,6 +1007,14 @@ Measured in the app (debug build, 800 × 600): Down held through 100 pictures, v
 Checked in the running app, with screenshots: every kind of file; Quick Look over a playing video; a video renamed and a text deleted by another program while shown; a PDF clicked, then the arrow keys; a search whose first hit is a PDF; two panes; Escape in a full-screen video, which leaves full screen first; F5 with the keyboard in the text, which stays there.
 
 Left out: dragging the pane's width, the pane below the files, several selected files at once.
+
+### Slice 6: the pane is kept in the session (2026-12-16)
+
+Whether the preview pane is open is a field of the session file (`preview`), kept and brought back as `hidden` is. The version stays 1: a file from before it opens without the pane and is not written again for it, and an older build ignores the field and drops it at its next save.
+
+Started 20 times by turns in the app (debug build), with a picture as the first file: the files are there after 512 ms with the pane and 513 ms without (median). Trade-off: with the pane kept open, the first file of the folder started in is read, unless it is kept online only.
+
+Checked in the running app: a session file from before the field; the pane open, then closed, each across a restart; two panes with the pane open on a PDF or a video, the keyboard in the list it was in; and the milestone's "done when" from end to end, on a picture, a video, a sound, a PDF and code.
 
 ## Deferred
 
