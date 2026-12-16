@@ -797,6 +797,74 @@ Checked in the running app: the home folder without `AppData` and with it dimmed
 
 Not checked: a network folder, where the attribute may not mean the same; a search with a hidden hit in the running app (tests only).
 
+## Milestone 5: preview
+
+Done when: in the running app Space on a selected file shows what is in it, large, over the window (a picture, a video, a sound, a PDF, or text with code coloured), the arrow keys go on to the next file and Space or Escape closes it; and Alt+P shows the same beside the files in a pane that follows the selection and comes back after a restart.
+
+Out of scope: Office files, archives, fonts and 3D models; Windows' own preview handlers; rendering Markdown or HTML (both show as text); editing; zoom and pan; search inside a preview; printing; a preview of several files at once; converting a format WebView2 cannot decode.
+
+Assumed, not asked:
+- One preview for the window, not one per pane: it shows the entry the keyboard is on in the active pane's front tab, search hits included.
+- Keys: Space for Quick Look, as on a Mac; Alt+P for the pane, as in Explorer. Cheap to change.
+- A folder, or a file of a type not listed, shows its large icon, name, size and date. Nothing in it is read.
+- A file kept online only (OneDrive) is not read, since reading it would download it (assumption 4); the preview says so.
+
+### Decisions that are expensive to reverse
+
+1. **Pictures, video, sound and PDF reach the page through a second URI scheme the core serves** (`content`), answering byte ranges. Not through `icon`, which stays small pictures at fixed sizes, and not through Tauri's built-in asset protocol, which would serve any file in its scope, web pages and scripts included, as whatever type it looks like. Ours serves a fixed list of types by extension, sends the type from that list with `nosniff`, takes only full plain paths (`fileops::ordinary`) and opens files read-only. Trade-off: we own range handling (about a screen of code), and the page can now be shown the whole of such a file, where it could only get a thumbnail before. The page is this app's own, with no remote content, so that is accepted; widening the list to anything that can run script in a frame (`html`, `svg` outside an `<img>`) is not.
+2. **Text reaches the page through a command** that returns the first part of the file, already decoded, not through the scheme. Trade-off: one size limit and one place that decides what is text, at the price of not scrolling to the end of a huge log. The page puts it in as text, never as markup.
+3. **The pane's state is an added, optional field in the session file** (`preview`), the version staying 1, as `views` and `hidden` were.
+
+Everything else (the size of the overlay, the side the pane is on, the limits in numbers) is decided inside its slice.
+
+### Slices
+
+| # | Slice | Depends on | Status |
+|---|---|---|---|
+| 1 | Quick Look for pictures | — | next |
+| 2 | Video, sound and PDF | 1 | |
+| 3 | Text and code, uncoloured | 1 | |
+| 4 | Code colours | 3 | |
+| 5 | The preview pane | 1 | |
+| 6 | The pane is kept in the session | 5 | |
+
+Slice 1 comes first because it carries the unknown: whether WebView2 plays and seeks a video, and opens its PDF viewer in a frame, from a scheme the app serves. It starts by trying both by hand with a throwaway page, and writes down the answer, the time to the first frame of a video over 1 GB and the app's memory while it plays. If seeking does not work or a large file is read whole, slice 2 is re-planned around a server on the loopback address or WebView2's folder mapping; if the PDF viewer does not open, PDF shows its large thumbnail instead, or pdf.js is weighed as a dependency. Pictures and text do not depend on the answer.
+
+**1. Quick Look for pictures** — Space → overlay → `<img>` → `content` scheme → core → the file's bytes.
+- Given a picture is selected, when Space is pressed, then it shows over the window, fitted and never enlarged past its own size, with its name.
+- Given Quick Look is open, when Space or Escape is pressed, then it closes and the list has the keyboard, the same entry selected; Escape does not also clear a search.
+- Given Quick Look is open, when an arrow key is pressed, then the selection moves as it would in the list and the preview follows it.
+- Given Quick Look is open, when Delete, F2, Enter or Ctrl+V is pressed, then no file is touched or opened.
+- Given a name is being typed (rename, address, search), when Space is pressed, then it types a space.
+- Given a folder or a type not previewed, when Space is pressed, then its large icon, name, size and date show and its content is not asked for.
+- Given a picture that cannot be decoded, is removed meanwhile or may not be read, then the preview says it cannot be shown and the app goes on.
+- Given a path that is not a full plain one, a folder, or a type not on the list, when the scheme is asked, then it is refused.
+- Given a file kept online only, when the scheme is asked, then it is refused without being read and the preview says why.
+- Given a picture is open in Quick Look, when another program renames or deletes it, then it can: no handle is held.
+
+**2. Video, sound and PDF** — the same overlay, with the webview's own player and PDF viewer.
+- Given a video is selected, when Space is pressed, then it plays with its controls; when the preview closes or moves on, then it stops.
+- Given a range is asked for, then only those bytes are read and the answer is a 206 naming them; given one past the end, then a 416.
+- Given a video over 1 GB, when the player is dragged near its end, then it goes on from there and the app's memory does not grow by the file's size.
+- Given a format WebView2 cannot decode, then the preview says so and shows the file's icon.
+- Given a PDF, when Space is pressed, then its pages show and can be scrolled, and Escape still closes the preview.
+
+Escape inside the PDF viewer is the trap here: its frame takes the keyboard.
+
+**3. Text and code, uncoloured** — Space on a text file → a command → the first part of it as text.
+- Given a UTF-8 file, with or without a byte order mark, or a UTF-16 file with one, when Space is pressed, then its text shows in a fixed-width font, its letters right.
+- Given a file larger than the limit, then its first part shows and the preview says it is cut; a letter split by the cut is left out.
+- Given a file with a text name and binary content, then it shows as a type not previewed.
+- Given a file holding `<script>` or HTML, then it shows as written and nothing runs.
+- Given an empty file, then the preview says it is empty.
+- Given the selection moves on before the text arrives, then the late answer is dropped.
+- Given a path the scheme would refuse, then the command refuses it too.
+
+**4–6, one line each until they are next:**
+- **4. Code colours** — shiki, loaded when the first code file is previewed, colouring by extension with the theme the app uses; the plain text shows first and stays if colouring fails or the file is too long to colour without a stall (the length is measured in the slice).
+- **5. The preview pane** — Alt+P or its button shows the same preview beside the panes, following the selection after a short pause so that holding Down asks for nothing on the way; video does not start by itself there; the list keeps the keyboard.
+- **6. The pane is kept in the session** — decision 3: shown or not is saved and restored; a session without the field opens without the pane.
+
 ## Deferred
 
 | Deferred | What would resolve it |
