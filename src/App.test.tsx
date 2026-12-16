@@ -3793,6 +3793,48 @@ test("a long text shows whole and in order, blank lines too", async () => {
   expect(looking()!.querySelector("pre")!.children).toHaveLength(3);
 });
 
+test("a text of exactly 100 lines is one block, with nothing after it", async () => {
+  const text = "line\n".repeat(100);
+  await read("a.log", text);
+
+  expect(looking()!.querySelector("pre")!.textContent).toBe(text);
+  expect(looking()!.querySelector("pre")!.children).toHaveLength(1);
+});
+
+test("a text written to while it is shown stays, with what is new, where it was scrolled", async () => {
+  const path = `${HOME}\\live.log`;
+  const user = await read("live.log", "one\n");
+  const shown = looking()!.querySelector("pre")!;
+  shown.scrollTop = 40;
+
+  let arrive = () => {};
+  slow[`text of ${path}`] = new Promise<void>((done) => (arrive = done));
+  texts[path] = { text: "one\ntwo\n", cut: false };
+  changed[path] = 1700000000000;
+  await user.keyboard("{F5}");
+  await waitFor(() => expect(calls.filter(([cmd]) => cmd === "read_text")).toHaveLength(2));
+  expect(shown.isConnected).toBe(true);
+  arrive();
+
+  await waitFor(() => expect(looking()!.querySelector("pre")!.textContent).toBe("one\ntwo\n"));
+  expect(looking()!.querySelector("pre")).toBe(shown);
+  expect(shown.scrollTop).toBe(40);
+  expect(document.activeElement).toBe(shown);
+});
+
+test("a text that could not be read is read again when the file changes", async () => {
+  const path = `${HOME}\\busy.log`;
+  const user = await look("busy.log");
+  await user.keyboard(" ");
+  await waitFor(() => expect(looking()!.textContent).toContain("cannot be shown"));
+
+  texts[path] = { text: "free again", cut: false };
+  changed[path] = 1700000000000;
+  await user.keyboard("{F5}");
+
+  await waitFor(() => expect(looking()!.querySelector("pre")?.textContent).toBe("free again"));
+});
+
 test("a text cut short says so", async () => {
   await read("long.log", "the start", true);
   expect(looking()!.textContent).toContain("Only the first part is shown");

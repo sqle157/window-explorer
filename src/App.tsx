@@ -172,21 +172,26 @@ const BLOCK = 100;
 
 /// The first part of a text file. It takes the keyboard, for Page Down and
 /// the like to scroll it.
-function Text({ path, onNone, onError }: { path: string; onNone: () => void; onError: () => void }) {
+function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; onError: () => void }) {
   const [got, setGot] = useState<{ text: string; cut: boolean } | null>(null);
   const shown = useRef<HTMLPreElement>(null);
+  // Again when the file is written to. What is shown stays until then.
   useEffect(() => {
-    invoke<{ text: string; cut: boolean } | null>("read_text", { path }).then(
-      (text) => (text ? setGot(text) : onNone()),
-      onError,
+    let late = false;
+    invoke<{ text: string; cut: boolean } | null>("read_text", { path: entry.path }).then(
+      (text) => late || (text ? setGot(text) : onNone()),
+      () => late || onError(),
     );
-  }, []);
-  useEffect(() => shown.current?.focus(), [got]);
+    return () => void (late = true);
+  }, [entry.modifiedMs]);
+  useEffect(() => shown.current?.focus(), [!got?.text]);
   if (!got) return null;
   if (!got.text) return <p>This file is empty.</p>;
   const lines = got.text.split("\n");
+  // What follows the last line's end is no line.
+  const count = lines.length - (got.text.endsWith("\n") ? 1 : 0);
   const blocks = [];
-  for (let at = 0; at < lines.length; at += BLOCK)
+  for (let at = 0; at < count; at += BLOCK)
     blocks.push(
       <div key={at}>{lines.slice(at, at + BLOCK).join("\n") + (at + BLOCK < lines.length ? "\n" : "")}</div>,
     );
@@ -207,6 +212,11 @@ function Preview({ entry }: { entry: Entry }) {
   const [failed, setFailed] = useState(false);
   // It has a text's name and something else in it.
   const [notText, setNotText] = useState(false);
+  // A text is not started afresh when it changes: it may be well by now.
+  useEffect(() => {
+    setFailed(false);
+    setNotText(false);
+  }, [entry.modifiedMs]);
   const how = entry.isDir ? undefined : SHOWN.get(typeOf(entry.name));
   // A file passed on the way, an arrow key held, is not asked for: large
   // pictures would hold up the window.
@@ -222,7 +232,7 @@ function Preview({ entry }: { entry: Entry }) {
         {waited && how === "sound" && <audio controls controlsList="nodownload" autoPlay src={src} onError={onError} />}
         {/* One that cannot be had shows the core's message in the frame. */}
         {waited && how === "pdf" && <iframe title={entry.name} src={src} />}
-        {waited && how === "text" && <Text path={entry.path} onNone={() => setNotText(true)} onError={onError} />}
+        {waited && how === "text" && <Text entry={entry} onNone={() => setNotText(true)} onError={onError} />}
         <p className="name">{entry.name}</p>
       </>
     );
@@ -244,7 +254,9 @@ function Preview({ entry }: { entry: Entry }) {
     </div>
   );
 }
-const lookKey = (entry: Entry) => `${entry.path}|${entry.modifiedMs}`;
+// Not so a text: a log being written would blink, and jump to its start.
+const lookKey = (entry: Entry) =>
+  SHOWN.get(typeOf(entry.name)) === "text" ? entry.path : `${entry.path}|${entry.modifiedMs}`;
 
 /// The entry's preview over the window. What is behind it takes no click or
 /// key meanwhile; the arrow keys go to the list through `onArrow`.
