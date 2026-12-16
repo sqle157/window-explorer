@@ -825,8 +825,8 @@ Everything else (the size of the overlay, the side the pane is on, the limits in
 | 2 | Video, sound and PDF | 1 | done, see "Slice 2: video, sound and PDF in Quick Look" |
 | 3 | Text and code, uncoloured | 1 | done, see "Slice 3: text and code in Quick Look" |
 | 4 | Code colours | 3 | done, see "Slice 4: code colours" |
-| 5 | The preview pane | 1 | next |
-| 6 | The pane is kept in the session | 5 | |
+| 5 | The preview pane | 1 | done, see "Slice 5: the preview pane" |
+| 6 | The pane is kept in the session | 5 | next |
 
 Slice 1 comes first because it carries the unknown: whether WebView2 plays and seeks a video, and opens its PDF viewer in a frame, from a scheme the app serves. It starts by trying both by hand with a throwaway page, and writes down the answer, the time to the first frame of a video over 1 GB and the app's memory while it plays. If seeking does not work or a large file is read whole, slice 2 is re-planned around a server on the loopback address or WebView2's folder mapping; if the PDF viewer does not open, PDF shows its large thumbnail instead, or pdf.js is weighed as a dependency. Pictures and text do not depend on the answer.
 
@@ -989,6 +989,24 @@ Known limits, found in review and left:
 - A stop is seen only between blocks. Dense generated code takes up to 5.6 s per 100 KB (C++, in Node; ordinary lines 2 s or less), so after such a file the next one's colours can be seconds late. A shorter line limit does not help: 1,000 letters cost as much per KB as 4,900.
 - The worker starts with the first text of any kind, since it is what decides the language; shiki itself and its languages load with the first code file.
 - If shiki cannot be loaded, text stays plain until the app is started again.
+
+### Slice 5: the preview pane (2026-12-16)
+
+Alt+P, or the Preview button beside Split, shows the preview in a pane on the right, 35% of the window wide. It follows the selection of the tab in front of the active pane, search hits included. The core did not change.
+
+- **Who draws it:** `App` draws an empty `<aside>`; the tab whose entry it is fills it through a portal (`Beside`). Nothing is passed up, so an arrow key does not draw the whole window again. React's events still go up through the tab and its pane, so `App` ignores a click or focus outside a pane when it decides which one is active.
+- **It settles first:** the pane moves on once the selection has held for 120 ms, the last file staying until then. Holding Down asks for nothing on the way.
+- **The same `Preview` as Quick Look**, with `beside`: video and sound wait for their play button, and a text does not take the keyboard. While Quick Look is open the pane is empty, so that nothing plays twice.
+- **The keyboard stays with the list.** A click in a text or a player, or with one pane Tab, takes it there, to scroll or copy; Escape, a click beside it, or its going away gives it back. A PDF's viewer gives it back at once to whatever had it, since no key reaches the app from there: a PDF is scrolled with the wheel.
+- **A narrow list** (under 360 px, as with two panes beside a preview in an 800 px window) drops its Modified column. The toolbar goes on to a second line where the address would have no room, with or without a preview.
+
+Trade-off: with the pane open, every file stopped on is read, the first in each folder opened included. Files kept online only are not.
+
+Measured in the app (debug build, 800 × 600): Down held through 100 pictures, videos, PDFs and code files, worst frame 12 ms; the same files one by one, each shown, 38 ms. All the app's processes together came to about 1 GB after 100 files and stayed there for 300 more; half of that is the indexer. A PDF opening beside a field being typed in does not take the keyboard: no letter lost in six tries.
+
+Checked in the running app, with screenshots: every kind of file; Quick Look over a playing video; a video renamed and a text deleted by another program while shown; a PDF clicked, then the arrow keys; a search whose first hit is a PDF; two panes; Escape in a full-screen video, which leaves full screen first; F5 with the keyboard in the text, which stays there.
+
+Left out: dragging the pane's width, the pane below the files, several selected files at once.
 
 ## Deferred
 
