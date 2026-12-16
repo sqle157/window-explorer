@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -11,6 +11,7 @@ import {
   type TableVirtuosoHandle,
   type VirtuosoHandle,
 } from "react-virtuoso";
+import type { Ask, Coloured, Piece } from "./colour";
 import "./App.css";
 
 type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean; online?: boolean };
@@ -169,11 +170,59 @@ const icon = (entry: Entry, side: number) => (
 // Lines in one block of a text: the browser then skips the blocks off screen.
 // In one piece, half a megabyte takes seconds to draw each step of a scroll.
 const BLOCK = 100;
+function blocksOf(text: string) {
+  const lines = text.split("\n");
+  // What follows the last line's end is no line.
+  const count = lines.length - (text.endsWith("\n") || !text ? 1 : 0);
+  const blocks = [];
+  for (let at = 0; at < count; at += BLOCK)
+    blocks.push(lines.slice(at, at + BLOCK).join("\n") + (at + BLOCK < lines.length ? "\n" : ""));
+  return blocks;
+}
+
+/// Colours code; started with the first text and kept, the languages it has
+/// loaded with it.
+let painter: Worker | undefined;
+let lastAsk = 0;
+/// Asks for a text's colours, which come some blocks at a time, if at all.
+/// Call what it returns to stop.
+function paint(name: string, blocks: string[], onDone: (done: Coloured) => void) {
+  const worker = (painter ??= new Worker(new URL("./colour.worker.ts", import.meta.url), { type: "module" }));
+  const id = ++lastAsk;
+  const hear = ({ data }: MessageEvent<Coloured>) => data.id === id && onDone(data);
+  worker.addEventListener("message", hear);
+  worker.postMessage({ id, name, blocks } satisfies Ask);
+  return () => {
+    worker.removeEventListener("message", hear);
+    worker.postMessage({ id: ++lastAsk, name: "", blocks: [] } satisfies Ask);
+  };
+}
+
+/// Lines of a text, in colour where `pieces` are given.
+const Lines = memo(({ text, pieces }: { text: string; pieces?: Piece[] }) => (
+  <div>
+    {pieces ? pieces.map(([some, color], at) => (color ? <span key={at} style={{ color }}>{some}</span> : some)) : text}
+  </div>
+));
 
 /// The first part of a text file. It takes the keyboard, for Page Down and
 /// the like to scroll it.
 function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; onError: () => void }) {
   const [got, setGot] = useState<{ text: string; cut: boolean } | null>(null);
+  const blocks = useMemo(() => blocksOf(got?.text ?? ""), [got]);
+  // What each block was when it was coloured, and its pieces. Those of a text
+  // since changed serve where it is still the same.
+  const [coloured, setColoured] = useState<{ text: string; pieces: Piece[] }[]>([]);
+  useEffect(() => {
+    if (!blocks.length) return;
+    return paint(entry.name, blocks, ({ from, blocks: done }) =>
+      setColoured((before) => {
+        const now = [...before];
+        done.forEach((pieces, at) => (now[from + at] = { text: blocks[from + at], pieces }));
+        return now;
+      }),
+    );
+  }, [blocks]);
   const shown = useRef<HTMLPreElement>(null);
   // Again when the file is written to. What is shown stays until then.
   useEffect(() => {
@@ -194,18 +243,12 @@ function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; on
   }, [!got?.text]);
   if (!got) return null;
   if (!got.text) return <p>This file is empty.</p>;
-  const lines = got.text.split("\n");
-  // What follows the last line's end is no line.
-  const count = lines.length - (got.text.endsWith("\n") ? 1 : 0);
-  const blocks = [];
-  for (let at = 0; at < count; at += BLOCK)
-    blocks.push(
-      <div key={at}>{lines.slice(at, at + BLOCK).join("\n") + (at + BLOCK < lines.length ? "\n" : "")}</div>,
-    );
   return (
     <>
       <pre ref={shown} tabIndex={-1}>
-        {blocks}
+        {blocks.map((text, at) => (
+          <Lines key={at} text={text} pieces={coloured[at]?.text === text ? coloured[at].pieces : undefined} />
+        ))}
       </pre>
       {got.cut && <p>Only the first part is shown. Open the file to see the rest.</p>}
     </>

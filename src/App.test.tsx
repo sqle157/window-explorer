@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Ask, Coloured, Piece } from "./colour";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { emit } from "@tauri-apps/api/event";
 import { VirtuosoGridMockContext, VirtuosoMockContext } from "react-virtuoso";
@@ -83,6 +84,9 @@ let savedSessions: unknown[];
 let secret: string[];
 // What `read_text` finds in a file, null for no text; a file not here cannot be read.
 let texts: Record<string, { text: string; cut: boolean } | null>;
+// The stand-in for the worker that colours code: what it was asked, and a way to answer.
+let toColour: Ask[];
+let painted: (done: Coloured) => void;
 // Paths kept online only: `list_dir` flags them.
 let online: string[];
 
@@ -130,6 +134,7 @@ beforeEach(() => {
   secret = [];
   online = [];
   texts = {};
+  toColour = [];
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
@@ -3759,6 +3764,26 @@ test("after a click in a player the next file still leaves the keyboard with the
   await shows(`${HOME}\\c.jpg`);
 });
 
+vi.stubGlobal(
+  "Worker",
+  class extends EventTarget {
+    constructor() {
+      super();
+      painted = (data) => void act(() => this.dispatchEvent(new MessageEvent("message", { data })));
+    }
+    postMessage(ask: Ask) {
+      toColour.push(ask);
+    }
+  },
+);
+/** The last text the worker was asked to colour. */
+const asked = () => toColour.filter((ask) => ask.blocks.length).pop()!;
+/** The coloured parts of the text shown. */
+const colours = () =>
+  [...looking()!.querySelectorAll<HTMLElement>("pre span")].map((one) => [one.textContent, one.style.color]);
+const RED = "rgb(255, 0, 0)";
+const red = (text: string): Piece => [text, "#ff0000"];
+
 /** Presses Space on `name`, a file with this text in it. */
 async function read(name: string, text: string, cut = false) {
   texts[`${HOME}\\${name}`] = { text, cut };
@@ -3858,6 +3883,71 @@ test("a text that could not be read is read again when the file changes", async 
   await user.keyboard("{F5}");
 
   await waitFor(() => expect(looking()!.querySelector("pre")?.textContent).toBe("free again"));
+});
+
+test("code shows plain at once, and coloured when its colours come", async () => {
+  await read("a.ts", "const a = 1;\n");
+  const shown = looking()!.querySelector("pre")!;
+  expect(shown.textContent).toBe("const a = 1;\n");
+  expect(colours()).toEqual([]);
+  expect(asked()).toMatchObject({ name: "a.ts", blocks: ["const a = 1;\n"] });
+
+  painted({ id: asked().id, from: 0, blocks: [[red("const"), [" a = 1;\n", null]]] });
+
+  expect(colours()).toEqual([["const", RED]]);
+  expect(shown.textContent).toBe("const a = 1;\n");
+  expect(document.activeElement).toBe(shown);
+});
+
+test("blocks are coloured as they come, the others staying plain", async () => {
+  const text = "x\n".repeat(250);
+  await read("a.ts", text);
+  const [one, two, three] = [...looking()!.querySelectorAll("pre > div")];
+  const { id, blocks } = asked();
+  expect(blocks.map((block) => block.length)).toEqual([200, 200, 100]);
+
+  painted({ id, from: 1, blocks: [[red(blocks[1])]] });
+
+  expect([one, two, three].map((block) => block.querySelectorAll("span").length)).toEqual([0, 1, 0]);
+  painted({ id, from: 2, blocks: [[red(blocks[2])]] });
+  expect([one, two, three].map((block) => block.querySelectorAll("span").length)).toEqual([0, 1, 1]);
+  expect(looking()!.querySelector("pre")!.textContent).toBe(text);
+});
+
+test("colours that come after the preview moved on change nothing", async () => {
+  texts[`${HOME}\\a.ts`] = { text: "same", cut: false };
+  texts[`${HOME}\\b.ts`] = { text: "same", cut: false };
+  const user = await look("a.ts", "b.ts");
+  await user.keyboard(" ");
+  await waitFor(() => expect(asked()?.name).toBe("a.ts"));
+  const late = asked().id;
+
+  await user.keyboard("{ArrowDown}");
+  // The worker is told to stop, before anything else is asked of it.
+  expect(toColour[toColour.length - 1]).toMatchObject({ blocks: [] });
+  await waitFor(() => expect(asked().name).toBe("b.ts"));
+  painted({ id: late, from: 0, blocks: [[red("same")]] });
+
+  expect(colours()).toEqual([]);
+});
+
+test("code saved while it is shown keeps its colours where it is the same, until new ones come", async () => {
+  const path = `${HOME}\\a.ts`;
+  const same = "same\n".repeat(100);
+  await read("a.ts", `${same}old`);
+  const shown = looking()!.querySelector("pre")!;
+  painted({ id: asked().id, from: 0, blocks: [[red(same)], [red("old")]] });
+  shown.scrollTop = 40;
+
+  texts[path] = { text: `${same}new`, cut: false };
+  changed[path] = 1700000000000;
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(shown.textContent).toBe(`${same}new`));
+
+  expect(colours()).toEqual([[same, RED]]);
+  expect([shown.scrollTop, document.activeElement]).toEqual([40, shown]);
+  painted({ id: asked().id, from: 0, blocks: [[red(same)], [red("new")]] });
+  expect(colours()).toEqual([[same, RED], ["new", RED]]);
 });
 
 test("a text cut short says so", async () => {
