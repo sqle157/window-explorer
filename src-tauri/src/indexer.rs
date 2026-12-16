@@ -481,12 +481,18 @@ mod tests {
 
     #[test]
     fn asks_a_pipe_served_by_the_indexer_it_started() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
         let (name, mut pipe) = serve("mine");
         let reply =
             json!({ "hits": [{ "path": r"Q:\a.txt", "isDir": false }], "truncated": false });
 
         let found = std::thread::scope(|scope| {
             scope.spawn(|| {
+                // First: a read before the client is there fails, and the
+                // client would then wait for its answer forever.
+                // SAFETY: the handle is `pipe`'s, open here, opened for blocking use.
+                unsafe { ConnectNamedPipe(pipe.as_raw_handle(), std::ptr::null_mut()) };
                 // Answer once the question has arrived: its length, then that many bytes.
                 let mut len = [0u8; 4];
                 pipe.read_exact(&mut len).unwrap();
