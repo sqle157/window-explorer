@@ -1,4 +1,5 @@
 pub mod clipboard;
+pub mod content;
 pub mod fileops;
 pub mod icons;
 pub mod indexer;
@@ -386,6 +387,28 @@ pub fn run() {
                 responder.respond(match picture {
                     Ok(picture) => answer(200, picture),
                     Err(_) => answer(404, Vec::new()),
+                });
+            });
+        })
+        // Whole files for the previews, of the types `content::asked` lists.
+        .register_asynchronous_uri_scheme_protocol("content", |_, request, responder| {
+            let answer = |status: u16, kind: &str, body: Vec<u8>| {
+                tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", kind)
+                    // Shown as the type it is listed as, whatever is in it.
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store")
+                    .body(body)
+                    .unwrap_or_default()
+            };
+            let Some((file, kind)) = content::asked(&request.uri().to_string()) else {
+                return responder.respond(answer(400, "text/plain", Vec::new()));
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(match content::read(&file) {
+                    Ok(bytes) => answer(200, kind, bytes),
+                    Err(_) => answer(404, "text/plain", Vec::new()),
                 });
             });
         })
