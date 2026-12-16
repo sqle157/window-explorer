@@ -1,6 +1,7 @@
 //! Whole files for the page's previews, served through the `content` URI
 //! scheme.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 /// The largest file served: each is read into memory whole.
@@ -14,6 +15,11 @@ pub fn asked(address: &str) -> Option<(PathBuf, &'static str)> {
     let address = tauri::Url::parse(address).ok()?;
     let (_, path) = address.query_pairs().find(|(key, _)| key == "path")?;
     let file = crate::fileops::ordinary(&path)?;
+    // A colon in the name leads to a second stream inside the file, and the
+    // type after it is not the file's.
+    if file.file_name()?.to_str()?.contains(':') {
+        return None;
+    }
     let kind = match file.extension()?.to_str()?.to_lowercase().as_str() {
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
@@ -34,7 +40,10 @@ pub fn read(file: &Path) -> std::io::Result<Vec<u8>> {
     if !meta.is_file() || crate::listing::online(&meta) || meta.len() > LARGEST {
         return Err(std::io::Error::other("Not a file that can be previewed"));
     }
-    std::fs::read(file)
+    // Never more than that, though another program is still writing to it.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(file)?.take(LARGEST).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -70,6 +79,8 @@ mod tests {
             "C:\\a.exe",
             "C:\\a",
             "C:\\a.png:page.html",
+            "C:\\a.html:x.png",
+            "\\\\nas\\share\\a.html:x.png",
             "",
         ] {
             assert_eq!(asked(&address(path)), None, "{path}");

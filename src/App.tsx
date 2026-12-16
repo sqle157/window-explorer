@@ -183,7 +183,7 @@ function Preview({ entry }: { entry: Entry }) {
       {icon(entry, PICTURE)}
       <p className="name">{entry.name}</p>
       {about.length > 0 && <p>{about.join(" · ")}</p>}
-      {entry.online ? (
+      {entry.online && !entry.isDir ? (
         <p>This file is kept online only. Open it to download it.</p>
       ) : (
         failed && <p>This picture cannot be shown.</p>
@@ -217,6 +217,8 @@ function QuickLook({ entry, onArrow, onClose, onGone }: {
       onClick={(e) => e.target === e.currentTarget && onClose()}
       onKeyDown={(e) => {
         if (e.key.startsWith("Arrow")) return onArrow(e);
+        // There is nothing in it to go to: the keyboard would be lost.
+        if (e.key === "Tab") return e.preventDefault();
         if (e.key !== " " && e.key !== "Escape") return;
         e.preventDefault();
         // Escape would also clear the search behind.
@@ -698,7 +700,9 @@ function Tab({
     } catch (e) {
       if (before !== latest.current) return false;
       // The open folder no longer lists: removed or renamed. Its parent takes
-      // its place, without a way Back to what is not there.
+      // its place, without a way Back to what is not there. A preview was of
+      // something in it.
+      setLooking(false);
       if (open.parent) go(open.parent, false);
       else setError(String(e));
       return false;

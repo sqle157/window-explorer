@@ -3711,6 +3711,44 @@ test("a file kept online only is not asked for, and the preview says why", async
   expect(looking()!.textContent).toContain("online only");
 });
 
+test("a folder kept online only is not called a file", async () => {
+  online = [`${HOME}\\Docs`];
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  filesList().focus();
+
+  await user.keyboard(" ");
+
+  expect(looking()!.textContent).toBe("Docs");
+});
+
+test("the preview closes when its folder is removed and the one above opens", async () => {
+  const path = `${HOME}\\Docs`;
+  outside = [`${path}\\a.jpg`];
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await user.click(await screen.findByText("a.jpg"));
+  filesList().focus();
+  await user.keyboard(" ");
+  await shows(`${path}\\a.jpg`);
+
+  gone = [path];
+  await emit("folder-changed", path);
+
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect(looking()).toBeNull();
+});
+
+test("Tab leaves the keyboard with the preview", async () => {
+  const user = await look("a.jpg", "b.png");
+  await user.keyboard(" ");
+
+  await user.keyboard("{Tab}{ArrowDown}");
+
+  expect(document.activeElement).toBe(looking());
+  await shows(`${HOME}\\b.png`);
+});
+
 test("holding Space opens the preview once", async () => {
   await look("a.jpg");
 
