@@ -823,8 +823,8 @@ Everything else (the size of the overlay, the side the pane is on, the limits in
 |---|---|---|---|
 | 1 | Quick Look for pictures | — | done, see "Slice 1: Quick Look for pictures" |
 | 2 | Video, sound and PDF | 1 | done, see "Slice 2: video, sound and PDF in Quick Look" |
-| 3 | Text and code, uncoloured | 1 | next |
-| 4 | Code colours | 3 | |
+| 3 | Text and code, uncoloured | 1 | done, see "Slice 3: text and code in Quick Look" |
+| 4 | Code colours | 3 | next |
 | 5 | The preview pane | 1 | |
 | 6 | The pane is kept in the session | 5 | |
 
@@ -925,6 +925,35 @@ Checked in the running app: every type above played on Space without a click; al
 Review outcome: nothing blocking. Taken: a test that several ranges at once do not get a large file whole; the two points above about frames and Download. Left: a file cut short between its size being read and its bytes gets a 416 with the old length, and shows as a failure until the listing catches up. Opening the file first would cure that, but opening an online-only file can start its download.
 
 Not checked: the viewer's keyboard after switching to another program and back; Print and Save in the viewer; a machine without the HEVC decoder; a display scaled above 100%.
+
+### Slice 3: text and code in Quick Look (2026-12-16)
+
+Space on a text file shows its first 512 KB, as written, in a fixed-width font with long lines wrapped. Page Up, Page Down, Home and End scroll it; the arrow keys go to the next file as before.
+
+- **The command:** `read_text` (`content::text`) takes the paths the `content` scheme would take, of any type, and reads at most 512 KB. It answers with the decoded text and whether there is more, with nothing if the file holds no text, or with an error if it may not be read.
+- **What is text:** the page asks for a file by its type (`SHOWN`: text, data, markup and code types, and names without an extension); the core then looks inside. A NUL character means it is something else, the rule git uses, and the file shows as a type not previewed: so does an MPEG video named `.ts`. Trade-off: the list is in the page only, so the core hands the page the start of any plain file that holds text. The page is this app's own, with no remote content, and can already open or delete any file.
+- **Encodings:** UTF-8, and UTF-16 that starts with its mark. Anything older shows its accents as replacement characters (a `shortcut:` comment names the way out); UTF-16 without a mark counts as no text.
+- **Markup is never run:** the text is put in as text. HTML and SVG show as source.
+- **Blocks of 100 lines, those off screen skipped** (`content-visibility: auto`). In one piece a text is far too slow to scroll. A block cannot help a file that is one endless line, and that set the limit.
+
+Worst frame while scrolling, measured in WebView2 before anything was built, in steps of up to a twentieth of the text (the first row in fortieths):
+
+| Held as | 256 KB of code | 1 MB of code |
+|---|---|---|
+| One piece | 601 ms | 5,871 ms |
+| Blocks of 100 lines | 32 ms | 103 ms |
+| Blocks of 100 lines, skipped off screen | 21 ms | 28 ms |
+| One endless line, in either | 120 ms | 1,463 ms (331 ms at 512 KB) |
+
+In the app (debug build): a 100 MB log shows 0.27 s after the key, the pause included, with the core at 11 MB; turning the wheel over it and over 67 KB of code, no frame took more than 11 ms.
+
+Checked in the running app: UTF-8 with a mark and both kinds of UTF-16, with Windows line endings; the end of a cut log; a file of one line; HTML with a script and a failing image, neither of which ran; an empty file; a program named `.txt`; a name without an extension; a file renamed by another program while shown; Page Down, End and Home; text selected with the mouse and let go beside it, the preview staying open and the lines coming back as written.
+
+- **A file written to while it is shown** is read again and the text stays where it was scrolled. The other previews start afresh when their file changes; done so, a log written every 300 ms was off the screen 38% of the time and went back to its start at every write. Now it is never off, and a log in use can be followed. A text that could not be read is tried again the same way.
+
+Review outcome: nothing blocking. Taken: the log above, which the review asked about; an empty block after a text of exactly 100, 200, … lines, which made the scrollbar too long; a letter split by the cut, left in if a bad byte came earlier in the file. A second look at those fixes found that a shown text which was emptied, locked or replaced by something else took the keyboard with it; the preview now takes it back, seen in the app.
+
+Not checked: a network folder; a display scaled above 100%.
 
 ## Deferred
 
