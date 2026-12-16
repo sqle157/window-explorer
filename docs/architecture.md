@@ -76,7 +76,7 @@ Why not elevate the whole app: Windows blocks drag-and-drop between elevated and
 | Virtuoso | Virtualised details and grid lists. |
 | zustand | Planned for tab, pane and selection state; not added. Each tab is a component that keeps its own state (milestone 3, slice 6). Panes (slice 7) did not need it either: the window keeps three small facts above them. |
 | base-ui | Accessible menus, dialogs, popovers. |
-| cmdk | Launcher palette (milestone 6). |
+| cmdk | Planned for the search box on the hotkey; weighed in milestone 6, slice 5, against a field and a short list of our own. |
 | shiki | Syntax highlighting in text preview (milestone 5). |
 | Plain CSS | One stylesheet with custom properties is enough for one app. |
 | `windows` crate | `IFileOperation`, shell icons and thumbnails, USN ioctls, named pipes: native APIs before dependencies. |
@@ -1016,6 +1016,85 @@ Started 20 times by turns in the app (debug build), with a picture as the first 
 
 Checked in the running app: a session file from before the field; the pane open, then closed, each across a restart; two panes with the pane open on a PDF or a video, the keyboard in the list it was in; and the milestone's "done when" from end to end, on a picture, a video, a sound, a PDF and code.
 
+## Milestone 6: extras
+
+Done when: in the running app Enter on a zip, 7z, rar or tar shows what is in it like a folder, and its files can be looked at, opened and copied out; with the window closed, Alt+Space in any program opens a small box that finds a file on any drive and opens it; and Win+E brings up this app until it is switched off again.
+
+Decided with the user (2026-12-16): the hotkey opens a small search box of its own, not the window; closing the window leaves the app in the tray, and it does not start with Windows; archives are read only.
+
+Out of scope: adding to, renaming in or deleting from an archive, and making one; an archive inside an archive (it opens with its own program); archives behind a password (the app says so); search inside an archive; starting programs, sums or commands from the box; choosing other keys; starting with Windows; taking over folders opened by other programs.
+
+Assumed, not asked:
+- Enter or a double click goes into an archive. Ctrl+Enter opens it with its own program, as Enter did until now.
+- Files that are archives underneath but not used as such (`docx`, `jar`, `apk`) open with their program, as before. So does a `gz` that is not a `tar.gz`.
+- Alt+Space is the key. If another program has it, the tray menu says so and the box opens from there.
+- Win+E brings the window forward as it was left, rather than opening a new tab.
+
+### What was checked first (2026-12-16)
+
+Through the shell's own objects, from a script, Windows 11 build 26300:
+
+| | zip | 7z | tar.gz |
+|---|---|---|---|
+| Opens as a folder | yes | yes | yes |
+| Letters such as `ả` right | not tried | not tried | yes |
+| A path into it (`t.7z\d`) opens | yes | yes | yes |
+| A file copied out of it | yes | yes | yes |
+| The copy keeps the mark of a downloaded file | yes | yes | yes |
+
+A zip of 200 files opened in 0.2 s; **one of 50,000 files took 11 s the first time**, and one folder of it 21 ms after that. A zip cut short opened as an empty folder, with no error. No `rar` was at hand. `tar.exe`, which also comes with Windows, listed the 50,000 in 0.5 s, but skipped every name with a letter such as `ả`.
+
+Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`, `shell\opennewwindow\command`) that a user's own registry entry can stand in front of, without administrator rights. That this still works on this build is **not checked**: it means writing to the registry.
+
+### Decisions that are expensive to reverse
+
+1. **Archives are read by the Windows shell**, through the same interfaces that copy and delete files here, not by libraries of our own. No dependency, the formats Explorer has, its password and damage handling, and the mark of a downloaded file kept. Trade-off: it is slow to open a very large zip, and what it cannot do, we cannot do. Reading is behind one module, so a library for zip alone could take over there.
+2. **A path into an archive is written as Windows writes it**, `C:\a.zip\folder\file`, in the address field, the history and the session file. The core finds where the archive ends by looking for the part that is a file. Trade-off: every command that takes a path has to decide about such a one. Those that change something refuse it.
+3. **The app outlives its window.** Closing hides it, with its tabs; the tray icon shows it or quits. Trade-off: about 500 MB stay in use, most of it the index, for a box that answers at once. The indexer stays query-only and ends when the app does, as now.
+4. **Win+E is one key in the user's own part of the registry**, written only when the user switches it on in the tray menu and removed when they switch it off. Whether it is on is read from there, so there is no settings file. Trade-off: if the app's file is moved or deleted while it is on, Win+E does nothing until the entry is removed; how to do that by hand is written down in the slice.
+
+### Slices
+
+| # | Slice | Depends on | Status |
+|---|---|---|---|
+| 1 | An archive opens as a folder | — | next |
+| 2 | Looking at and opening a file in an archive | 1 | |
+| 3 | Copying out of an archive | 1 | |
+| 4 | The app stays in the tray | — | |
+| 5 | The search box on Alt+Space | 4 | |
+| 6 | Win+E | 4 | |
+
+Slice 1 comes first: every archive slice rests on the shell being usable from the core, and fast enough. It starts by measuring that from Rust, for a zip of 50,000 files and for a `rar`. If a zip of some thousand files takes over a second, zip gets a library, weighed there; the other formats stay with the shell. Slice 6 starts by trying the registry entry by hand, which needs the user's yes; if this build ignores it, the choice is between catching the key while the app runs and dropping the slice.
+
+**1. An archive opens as a folder** — Enter on an archive → `list_dir` → the shell → the same views.
+- Given a zip, 7z, rar or tar, when Enter is pressed on it or it is double-clicked, then its entries show with name, size and date, folders first; Enter goes into a folder in it, and Back, Up, the address field and the columns view work as for folders.
+- Given an archive is open, when Up is pressed at its top, then the folder it lies in shows with the archive selected.
+- Given a name with letters such as `ả`, then it shows right.
+- Given an archive is open, when Delete, F2, Ctrl+X, Ctrl+V or Ctrl+Shift+N is pressed, then nothing changes and the app says that archives are read only; the core refuses them too.
+- Given a large archive is being opened, then the window goes on working, and going elsewhere does not wait for it.
+- Given a file that is not the archive its name says, or is damaged, then the app says it cannot be read, or shows it empty where Windows reports no error.
+- Given a tab in an archive, when the app starts again, then the tab is back in it, or in the folder above if the archive is gone.
+- Given an entry whose name would lead out of the archive (`..\x`), then it is not followed.
+- Given Ctrl+Enter on an archive, then it opens with its own program.
+
+**2. Looking at and opening a file in an archive** — the file is copied out to a folder of the app's own, then shown or opened from there.
+- Given a file in an archive is selected, when Space is pressed or the preview pane is open, then it shows as it would in a folder.
+- Given Enter on a file in an archive, then it opens with its program from a copy, which keeps the mark of a downloaded file.
+- Given a file too large to copy out without a wait (the size is measured in the slice), then the preview says so rather than copying it.
+- Given the selection moves on before the copy is there, then the late one is not shown.
+- Given the app quits, or starts after it was ended, then the copies it made are gone, and nothing else is.
+
+**3. Copying out of an archive** — the copy keys there are, into a folder.
+- Given entries in an archive, when they are copied and pasted into a folder here, or sent to the other pane, then they are there, folders with what is in them, with Windows' own progress and questions.
+- Given they are pasted in Explorer, then they arrive there too.
+- Given the archive is the target, then nothing happens and the app says why.
+- Given an archive behind a password, then the app says it cannot be read; no empty file is left.
+
+**4–6, one line each until they are next:**
+- **4. The app stays in the tray** — closing the window hides it with its tabs and stops what plays; a click on the tray icon, or starting the app again, brings it back as it was; Quit in its menu ends the app and the indexer; signing out is not held up.
+- **5. The search box on Alt+Space** — a small window over any program, the keyboard in it; hits from all drives as one types; Enter opens, Ctrl+Enter shows the file in the app, Escape or a click elsewhere closes; the key taken by another program is said, not fatal.
+- **6. Win+E** — a tray menu entry that switches it on and off; on, Win+E brings the window up, starting the app if it is not running; off, Windows' Explorer is back as it was, no trace left in the registry.
+
 ## Deferred
 
 | Deferred | What would resolve it |
@@ -1032,6 +1111,8 @@ Checked in the running app: a session file from before the field; the pane open,
 | Restarting a dead indexer | Needs a button, since it means a new prompt. One app instance is done (milestone 3, slice 8). |
 | Drag-and-drop, permanent delete, in-app undo, context menus | Cut from milestone 3. Drag-and-drop is the first one a daily driver will miss; it gets its own slice after the eight. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
-| Archive library choice | Milestone 6; decided against the formats actually needed. |
+| A library for reading archives | Milestone 6 starts with the Windows shell. What its first slice measures decides whether zip needs one. |
+| Changing archives, search inside them | Cut from milestone 6. |
+| Starting with Windows | Cut from milestone 6: the indexer would ask for administrator rights at every sign-in. Comes with the indexer as a service. |
 | Custom copy engine | See "Expensive to reverse" 3. |
 | Installer, signing, auto-update | The app being given to someone else. |
