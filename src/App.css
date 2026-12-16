@@ -408,6 +408,17 @@ main {
   color: GrayText;
 }
 
+/* Not for what takes a moment only. */
+:is(.look, .preview) .slow {
+  animation: late 0s 0.4s both;
+}
+
+@keyframes late {
+  from {
+    visibility: hidden;
+  }
+}
+
 :is(.look, .preview) .name {
   color: CanvasText;
 }

@@ -284,12 +284,32 @@ function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) 
     setFailed(false);
     setNotText(false);
   }, [entry.modifiedMs]);
-  const how = entry.isDir || entry.packed ? undefined : SHOWN.get(typeOf(entry.name));
+  const how = entry.isDir ? undefined : SHOWN.get(typeOf(entry.name));
   // A file passed on the way, an arrow key held, is not asked for: large
   // pictures would hold up the window.
   const waited = usePause(how !== undefined && !beside) || beside;
-  if (how && !failed && !notText && !entry.online) {
-    const src = `http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`;
+  // A file in an archive is shown from a copy, once the core has made one.
+  const [copy, setCopy] = useState<string | null>(null);
+  const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => {
+    if (!entry.packed || !how || !waited) return;
+    let late = false;
+    invoke<string>("unpack", { path: entry.path }).then(
+      (path) => late || setCopy(path),
+      (why) => late || setRefused(String(why)),
+    );
+    return () => void (late = true);
+  }, [waited]);
+  if (entry.packed && how && !copy && !refused)
+    return (
+      <>
+        <p className="name">{entry.name}</p>
+        <p className="slow">Reading the archive…</p>
+      </>
+    );
+  if (how && !failed && !notText && !entry.online && !refused) {
+    const file = copy ? { ...entry, path: copy } : entry;
+    const src = `http://content.localhost/?path=${encodeURIComponent(file.path)}&v=${entry.modifiedMs}`;
     const onError = () => setFailed(true);
     return (
       <>
@@ -299,7 +319,7 @@ function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) 
         {waited && how === "sound" && <audio controls controlsList="nodownload" autoPlay={!beside} src={src} onError={onError} />}
         {/* One that cannot be had shows the core's message in the frame. */}
         {waited && how === "pdf" && <iframe title={entry.name} src={src} />}
-        {waited && how === "text" && <Text entry={entry} beside={beside} onNone={() => setNotText(true)} onError={onError} />}
+        {waited && how === "text" && <Text entry={file} beside={beside} onNone={() => setNotText(true)} onError={onError} />}
         <p className="name">{entry.name}</p>
       </>
     );
@@ -313,8 +333,8 @@ function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) 
       {icon(entry, PICTURE)}
       <p className="name">{entry.name}</p>
       {about.length > 0 && <p>{about.join(" · ")}</p>}
-      {entry.packed && !entry.isDir ? (
-        <p>A file in an archive cannot be shown yet.</p>
+      {refused ? (
+        <p>{refused}</p>
       ) : entry.online && !entry.isDir ? (
         <p>This file is kept online only. Open it to download it.</p>
       ) : (
@@ -802,7 +822,6 @@ function Tab({
   /// `own`: an archive in its own program, not as a folder.
   function open(entry: Entry, own = false) {
     if (entry.isDir || (enters(entry) && !own)) go(entry.path);
-    else if (entry.packed) setError("A file in an archive cannot be opened yet.");
     else invoke("open_path", { path: entry.path }).catch((e) => setError(String(e)));
   }
 

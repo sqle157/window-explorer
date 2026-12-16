@@ -106,6 +106,9 @@ let toColour: Ask[];
 let painted: (done: Coloured) => void;
 // Paths kept online only: `list_dir` flags them.
 let online: string[];
+// Set to make `unpack` or `open_path` fail with this text.
+let unpackFails: string | null;
+let openFails: string | null;
 
 // The test page has no modal dialogs: opening one gives it the keyboard, and
 // closing it gives the keyboard back, as the browser does.
@@ -152,6 +155,8 @@ beforeEach(() => {
   online = [];
   texts = {};
   toColour = [];
+  unpackFails = null;
+  openFails = null;
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
@@ -226,6 +231,12 @@ beforeEach(() => {
       await slow[query];
       if (!finds[query]) throw "search failed";
       return finds[query];
+    }
+    if (cmd === "open_path" && openFails) throw openFails;
+    if (cmd === "unpack") {
+      await slow[`copy of ${path}`];
+      if (unpackFails) throw unpackFails;
+      return `C:\\copies\\1\\${baseName(path!)}`;
     }
     if (cmd === "read_text") {
       await slow[`text of ${path}`];
@@ -4659,9 +4670,6 @@ test.each([
 test.each([
   ["{Control>}c{/Control}", "Copying out"],
   ["{Control>}{Shift>}c{/Shift}{/Control}", "Copying out"],
-  ["{ArrowDown}{Enter}", "cannot be opened"],
-  ["{ArrowDown}{ArrowDown}{Enter}", "cannot be opened"],
-  ["{ArrowDown}{Control>}{Enter}{/Control}", "cannot be opened"],
 ])("%s in an archive says it is not there yet", async (key, says) => {
   const user = await inZip();
   const before = calls.length;
@@ -4684,7 +4692,7 @@ test("the keys act as usual on what a search from an archive finds", async () =>
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-test("entries in an archive have their type's icon, and nothing in them is asked for", async () => {
+test("entries in an archive have their type's icon and no thumbnail", async () => {
   const user = await inZip();
   const asks = (name: string) => {
     const img = screen.getByText(name).closest("tr, .cell")!.querySelector("img")!;
@@ -4700,9 +4708,7 @@ test("entries in an archive have their type's icon, and nothing in them is asked
   await user.click(screen.getByText("b.jpg"));
   filesList().focus();
   await user.keyboard(" ");
-  await new Promise((wait) => setTimeout(wait, 200));
-  expect(lookedAt()).toBeNull();
-  expect(looking()!.textContent).toContain("cannot be shown yet");
+  await shows("C:\\copies\\1\\b.jpg");
 });
 
 test("a type whose icon cannot be had shows the plain one", async () => {
@@ -4764,4 +4770,97 @@ test("a path into an archive can be typed", async () => {
   await user.type(screen.getByLabelText("Address"), `${ZIP}\\in{Enter}`);
 
   expect(await screen.findByText("c.txt")).toBeTruthy();
+});
+
+const COPY = "C:\\copies\\1";
+/** `inZip`, with these files in the archive instead, the first one selected. */
+async function packedFiles(...names: string[]) {
+  const kept = disk[ZIP] as { entries: unknown[] };
+  disk[ZIP] = { ...kept, entries: names.map((name) => ({ ...file(name, `${ZIP}\\${name}`), packed: true })) };
+  try {
+    return await inZip();
+  } finally {
+    disk[ZIP] = kept;
+  }
+}
+
+test.each(["a.jpg", "a.mp4", "a.mp3", "a.pdf"])("Space shows %s in an archive, from a copy", async (name) => {
+  const user = await packedFiles(name);
+  await user.keyboard(" ");
+
+  await shows(`${COPY}\\${name}`);
+  expect(looking()!.querySelector(".name")!.textContent).toBe(name);
+  expect(done("unpack")).toEqual([["unpack", `${ZIP}\\${name}`]]);
+});
+
+test("text in an archive shows, in Quick Look and beside the files", async () => {
+  texts[`${COPY}\\a.txt`] = { text: "packed words", cut: false };
+  const user = await packedFiles("a.txt");
+  await user.keyboard(" ");
+  await waitFor(() => expect(looking()!.querySelector("pre")?.textContent).toBe("packed words"));
+  await user.keyboard(" ");
+
+  await previewKey(user);
+  await waitFor(() => expect(beside()!.querySelector("pre")?.textContent).toBe("packed words"));
+});
+
+test("a copy that comes after the selection moved on is not shown", async () => {
+  let answer = () => {};
+  slow[`copy of ${ZIP}\\a.jpg`] = new Promise((ready) => (answer = ready));
+  const user = await packedFiles("a.jpg", "b.jpg");
+  await user.keyboard(" ");
+  await waitFor(() => expect(done("unpack")).toHaveLength(1));
+  expect(looking()!.textContent).toContain("Reading the archive");
+  expect(lookedAt()).toBeNull();
+
+  await user.keyboard("{ArrowDown}");
+  await shows(`${COPY}\\b.jpg`);
+  answer();
+  await pause();
+  expect(lookedAt()).toBe(`${COPY}\\b.jpg`);
+});
+
+test("a file that cannot be had from an archive says why", async () => {
+  unpackFails = "This file is too large to be shown from an archive.";
+  const user = await packedFiles("a.jpg");
+  await user.keyboard(" ");
+
+  await waitFor(() => expect(looking()!.textContent).toContain("too large"));
+  expect(looking()!.textContent).toContain("a.jpg");
+  expect(looking()!.textContent).toContain("12B");
+  expect(looking()!.textContent).not.toContain("Reading");
+  expect(looking()!.querySelector("img")!.getAttribute("src")).toContain("type=jpg");
+});
+
+test("files passed on the way in an archive, and types not previewed, are not copied out", async () => {
+  const user = await packedFiles("a.exe", "b.jpg", "c.zip", "d.jpg");
+  await user.keyboard(" ");
+  await pause();
+  expect(looking()!.textContent).toContain("a.exe");
+
+  for (let i = 0; i < 3; i++) {
+    fireEvent.keyDown(looking()!, { key: "ArrowDown", repeat: i > 0 });
+    await new Promise((wait) => setTimeout(wait, 30));
+  }
+
+  await shows(`${COPY}\\d.jpg`);
+  expect(done("unpack")).toEqual([["unpack", `${ZIP}\\d.jpg`]]);
+});
+
+test.each(["{Enter}", "{Control>}{Enter}{/Control}"])("%s on a file in an archive opens it, an archive too", async (key) => {
+  const user = await packedFiles("a.txt", "inner.zip");
+  await user.keyboard(key);
+  await user.keyboard(`{ArrowDown}${key}`);
+
+  await waitFor(() => expect(done("open_path")).toEqual([["open_path", `${ZIP}\\a.txt`], ["open_path", `${ZIP}\\inner.zip`]]));
+  expect(address()).toBe(ZIP);
+});
+
+test("a file in an archive that cannot be opened says so", async () => {
+  openFails = "It cannot be read.";
+  const user = await packedFiles("a.txt");
+
+  await user.keyboard("{Enter}");
+
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("cannot be read"));
 });
