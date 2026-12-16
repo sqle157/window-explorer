@@ -1,5 +1,5 @@
-//! Whole files for the page's previews, served through the `content` URI
-//! scheme.
+//! What the page's previews show: files served through the `content` URI
+//! scheme, and the text in them.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -9,8 +9,29 @@ use tauri::http::Response;
 /// The largest file answered whole: it is all in memory at once.
 const LARGEST: u64 = 200 * 1024 * 1024;
 
+/// The most of a text file that is shown. The page stalls on one endless line
+/// much longer than this.
+const TEXT: usize = 512 * 1024;
+
 /// The largest piece of a file answered at once: a player asks on from there.
 const PIECE: u64 = 4 * 1024 * 1024;
+
+/// The file a full, plain path names. A colon in the name leads to a second
+/// stream inside the file, and the type after it is not the file's.
+fn named(path: &str) -> Option<&Path> {
+    let file = crate::fileops::ordinary(path)?;
+    (!file.file_name()?.to_str()?.contains(':')).then_some(file)
+}
+
+/// The length of a file that may be read: not a folder, nor one that reading
+/// would download.
+fn plain(file: &Path) -> std::io::Result<u64> {
+    let meta = std::fs::metadata(file)?;
+    if !meta.is_file() || crate::listing::online(&meta) {
+        return Err(std::io::Error::other("Not a file that can be previewed"));
+    }
+    Ok(meta.len())
+}
 
 /// The file an address of the `content` scheme asks for and its content type:
 /// `content://localhost/?path=…`. None unless the path is a full, plain one
@@ -19,12 +40,7 @@ const PIECE: u64 = 4 * 1024 * 1024;
 pub fn asked(address: &str) -> Option<(PathBuf, &'static str)> {
     let address = tauri::Url::parse(address).ok()?;
     let (_, path) = address.query_pairs().find(|(key, _)| key == "path")?;
-    let file = crate::fileops::ordinary(&path)?;
-    // A colon in the name leads to a second stream inside the file, and the
-    // type after it is not the file's.
-    if file.file_name()?.to_str()?.contains(':') {
-        return None;
-    }
+    let file = named(&path)?;
     let kind = match file.extension()?.to_str()?.to_lowercase().as_str() {
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
@@ -77,15 +93,14 @@ fn span(range: &str, len: u64) -> Option<Range<u64>> {
     })
 }
 
-/// The file's bytes, or at most `PIECE` of the ones `range` asks for. Refused
-/// where reading would download it. The file is not held: others may rename
+/// The file's bytes, or at most `PIECE` of the ones `range` asks for. The
+/// file is not held: others may rename
 /// or delete it, even meanwhile.
 fn read(file: &Path, range: Option<&str>) -> std::io::Result<Found> {
-    let meta = std::fs::metadata(file)?;
-    let len = meta.len();
+    let len = plain(file)?;
     let asked = range.and_then(|range| span(range, len));
-    if !meta.is_file() || crate::listing::online(&meta) || (asked.is_none() && len > LARGEST) {
-        return Err(std::io::Error::other("Not a file that can be previewed"));
+    if asked.is_none() && len > LARGEST {
+        return Err(std::io::Error::other("Too large to be previewed"));
     }
     let Range { start, end } = asked.clone().unwrap_or(0..len);
     let want = end.saturating_sub(start).min(if asked.is_some() { PIECE } else { LARGEST });
@@ -134,6 +149,54 @@ fn reply(status: u16, kind: &str, range: Option<String>, body: Vec<u8>) -> Respo
         reply = reply.header("Content-Range", range);
     }
     reply.body(body).unwrap_or_default()
+}
+
+/// The first part of a text file.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Text {
+    text: String,
+    /// There is more in the file.
+    cut: bool,
+}
+
+/// The text in the file at `path`, as much as is shown of it; none if what it
+/// holds is not text. Reads UTF-8, and UTF-16 that starts with its mark.
+pub fn text(path: &str) -> Result<Option<Text>, String> {
+    let file = named(path).ok_or_else(|| format!("Not a file that can be previewed: {path}"))?;
+    let mut bytes = Vec::new();
+    plain(file)
+        .and_then(|_| std::fs::File::open(file))
+        // One more, to know whether there is more.
+        .and_then(|open| open.take(TEXT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    let cut = bytes.len() > TEXT;
+    bytes.truncate(TEXT);
+    let text = decoded(&bytes, cut);
+    // No text has this character, and nearly all else does.
+    Ok((!text.contains('\0')).then_some(Text { text, cut }))
+}
+
+/// The letters in `bytes`, one split by a `cut` at the end left out.
+// shortcut: text in an older encoding shows `?` signs for its accents; decode
+// it by the system's code page when someone has such files.
+fn decoded(bytes: &[u8], cut: bool) -> String {
+    let (bytes, unit): (_, fn([u8; 2]) -> u16) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => {
+            let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+            let whole = match std::str::from_utf8(bytes) {
+                Err(e) if cut && e.error_len().is_none() => e.valid_up_to(),
+                _ => bytes.len(),
+            };
+            return String::from_utf8_lossy(&bytes[..whole]).into_owned();
+        }
+    };
+    let mut units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
+    if cut && matches!(units.last(), Some(0xD800..=0xDBFF)) {
+        units.pop();
+    }
+    String::from_utf16_lossy(&units)
 }
 
 #[cfg(test)]
@@ -249,6 +312,79 @@ mod tests {
         assert_eq!(piece.body().len() as u64, PIECE);
         assert_eq!(&piece.body()[..5], b"here\0");
         assert_eq!(whole.status(), 404);
+    }
+
+    /// What `text` makes of a file holding `content`.
+    fn text_of(test: &str, content: &[u8]) -> Option<(String, bool)> {
+        let folder = temp(test);
+        let file = folder.join("a.txt");
+        std::fs::write(&file, content).unwrap();
+        let got = text(&file.to_string_lossy());
+        std::fs::remove_dir_all(folder).unwrap();
+        got.unwrap().map(|got| (got.text, got.cut))
+    }
+
+    fn utf16(text: &str, bytes: fn(u16) -> [u8; 2]) -> Vec<u8> {
+        std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(bytes).collect()
+    }
+
+    #[test]
+    fn text_is_read_in_utf_8_and_in_marked_utf_16() {
+        let written = "Tiếng Việt, 漢字\r\n😀\n";
+        for content in [
+            written.as_bytes().to_vec(),
+            [b"\xEF\xBB\xBF", written.as_bytes()].concat(),
+            utf16(written, u16::to_le_bytes),
+            utf16(written, u16::to_be_bytes),
+        ] {
+            assert_eq!(text_of("content-text", &content), Some((written.to_string(), false)), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_cut_between_letters() {
+        let whole = "a".repeat(TEXT);
+        assert_eq!(text_of("content-limit", whole.as_bytes()), Some((whole, false)));
+
+        // Three bytes each, the limit falling inside one.
+        let got = text_of("content-cut", "漢".repeat(TEXT / 3 + 9).as_bytes());
+        assert_eq!(got, Some(("漢".repeat(TEXT / 3), true)));
+
+        // Two halves each, and the mark before them puts the limit between two.
+        let got = text_of("content-cut-16", &utf16(&"😀".repeat(TEXT / 4 + 9), u16::to_le_bytes));
+        assert_eq!(got, Some(("😀".repeat(TEXT / 4 - 1), true)));
+    }
+
+    #[test]
+    fn what_is_not_text_is_told_from_an_empty_file() {
+        assert_eq!(text_of("content-binary", b"MZ\x90\0\x03"), None);
+        assert_eq!(text_of("content-none", b""), Some((String::new(), false)));
+    }
+
+    #[test]
+    fn letters_in_an_old_encoding_are_replaced_and_the_rest_kept() {
+        let got = text_of("content-old", b"caf\xE9 = 1\n");
+        assert_eq!(got, Some(("caf\u{FFFD} = 1\n".to_string(), false)));
+    }
+
+    #[test]
+    fn text_is_refused_where_a_preview_would_be() {
+        let folder = temp("content-text-refused");
+        let file = folder.join("a.txt");
+        std::fs::write(&file, "text").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        assert!(text(&path).is_ok());
+
+        std::fs::write(format!("{path}:b.txt"), "hidden").unwrap();
+        for refused in [format!("{path}:b.txt"), folder.to_string_lossy().into_owned(), format!("{path}.gone")] {
+            assert!(text(&refused).is_err(), "{refused}");
+        }
+        for refused in ["a.txt", "C:a.txt", "C:\\..\\a.txt", "\\\\?\\C:\\a.txt", ""] {
+            assert!(text(refused).is_err(), "{refused}");
+        }
+        mark(&file, "+o");
+        assert!(text(&path).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

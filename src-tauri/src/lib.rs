@@ -96,6 +96,14 @@ async fn search(
     .map_err(|e| e.to_string())?
 }
 
+/// The first part of a text file, for a preview; nothing if it holds no text.
+#[tauri::command]
+async fn read_text(path: String) -> Result<Option<content::Text>, String> {
+    tauri::async_runtime::spawn_blocking(move || content::text(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// The path, if it is something `open_path` may hand to the shell: an existing
 /// file named by a full path. The shell would otherwise also launch URI
 /// schemes (`ms-settings:`) and resolve relative names, which no caller needs.
@@ -404,8 +412,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, list_dir, new_folder, open_path, paste, rename, search, send,
-            session_load, session_save, unwatch, watch
+            copy, delete, list_dir, new_folder, open_path, paste, read_text, rename, search,
+            send, session_load, session_save, unwatch, watch
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
