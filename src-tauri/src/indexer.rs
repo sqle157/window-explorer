@@ -53,6 +53,7 @@ fn entry(hit: Hit) -> Entry {
     let meta = std::fs::metadata(&hit.path).ok();
     Entry {
         online: meta.as_ref().is_some_and(crate::listing::online),
+        packed: false,
         name: Path::new(&hit.path).file_name().map_or_else(
             || hit.path.clone(),
             |name| name.to_string_lossy().into_owned(),

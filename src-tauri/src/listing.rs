@@ -1,3 +1,4 @@
+use crate::archive;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -15,6 +16,8 @@ pub struct Entry {
     pub hidden: bool,
     /// Its content is not on this machine: reading it would download it.
     pub online: bool,
+    /// It is in an archive, not on the disk as such.
+    pub packed: bool,
 }
 
 /// Whether Windows marks what `meta` describes hidden. The system's own
@@ -52,6 +55,7 @@ impl Entry {
                 .map_or(0, |d| d.as_millis() as u64),
             hidden: hidden(&meta),
             online: online(&meta),
+            packed: false,
         })
     }
 }
@@ -60,6 +64,8 @@ impl Entry {
 pub struct Listing {
     pub path: String,
     pub parent: Option<String>,
+    /// An archive, or a folder in one: nothing in it can be changed.
+    pub packed: bool,
     pub entries: Vec<Entry>,
 }
 
@@ -80,7 +86,8 @@ pub(crate) fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Contents of `dir` (the home folder when `None`), folders first, then by
+/// Contents of `dir` (the home folder when `None`), a folder, an archive or a
+/// folder in one: folders first, then by
 /// name; hidden entries only if `show_hidden`.
 // ponytail: one Vec per folder, no streaming. Fine while a 100k-entry folder
 // lists fast enough (see docs/architecture.md, assumption 8); stream in chunks
@@ -90,11 +97,16 @@ pub fn list_dir(dir: Option<&Path>, show_hidden: bool) -> std::io::Result<Listin
         Some(d) => resolve(d)?,
         None => std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?,
     };
+    let packed = archive::holding(&dir).is_some();
     let mut entries = Vec::new();
-    for item in std::fs::read_dir(&dir)? {
-        let entry = Entry::read(&item?)?;
-        if show_hidden || !entry.hidden {
-            entries.push(entry);
+    if packed {
+        entries = archive::list(&dir)?;
+    } else {
+        for item in std::fs::read_dir(&dir)? {
+            let entry = Entry::read(&item?)?;
+            if show_hidden || !entry.hidden {
+                entries.push(entry);
+            }
         }
     }
     // ponytail: case-insensitive, not Explorer's natural order ("file2" before
@@ -103,6 +115,7 @@ pub fn list_dir(dir: Option<&Path>, show_hidden: bool) -> std::io::Result<Listin
     Ok(Listing {
         path: dir.to_string_lossy().into_owned(),
         parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
+        packed,
         entries,
     })
 }
