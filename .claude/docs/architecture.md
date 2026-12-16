@@ -63,5 +63,5 @@ Full reasoning, assumptions, failure modes, milestones and deferred items: [docs
 - Tauri + web UI over a native GPU UI - personal daily driver, build speed matters more than the last 100–200 ms of startup - reversing means rewriting every view.
 - Three processes: UI (WebView2), core (Rust, normal user), indexer (Rust, elevated) - raw NTFS access needs admin, drag-and-drop breaks if the whole app is elevated - the indexer is query-only over a named pipe ACL'd to the current user; it never opens, writes, deletes or executes for a caller, and that must not be widened.
 - Shell `IFileOperation` for copy/move/delete - native progress, conflict prompts, undo, Recycle Bin for free - a custom copy engine later replaces it wholesale.
-- React over Angular - the chosen UI libraries (Virtuoso, cmdk, base-ui, zustand) are React-only - UI layer rewrite if reversed.
+- React over Angular - the chosen UI libraries (Virtuoso, cmdk, base-ui) are React-only - UI layer rewrite if reversed.
 - Search without an index structure or a hand-written `$MFT` parser - `FSCTL_ENUM_USN_DATA` plus a linear scan is assumed fast enough - to be confirmed by the milestone 2 spike before anything is built on it.

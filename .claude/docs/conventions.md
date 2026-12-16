@@ -28,4 +28,4 @@ The hook reads the first column of this table at commit time, so adding or remov
 - Code comments and docs in English.
 
 ## Other <!-- trust: verified -->
-- Solo repo, no remote. Work on a branch per milestone; `main` only moves by a merge the owner approves.
+- Solo repo, remote `origin` on GitHub. Work on a branch per milestone; `main` only moves by a merge the owner approves.
