@@ -368,6 +368,31 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_file_is_not_too_large() {
+        let file = sample("unpack-empty", "a.zip");
+        let dir = file.parent().unwrap();
+        let unpacked = beside(&file);
+        fs::write(dir.join("c.txt"), "").unwrap();
+        for name in ["a.7z", "a.tar", "a.tgz"] {
+            let made = std::process::Command::new(r"C:\Windows\System32\tar.exe")
+                .args(["-a", "-c", "-f", name, "c.txt"])
+                .current_dir(dir)
+                .status()
+                .unwrap();
+            assert!(made.success(), "{name}");
+            let copy = unpacked
+                .preview(&text(&dir.join(name).join("c.txt")))
+                .unwrap();
+            assert_eq!(fs::read(copy).unwrap(), b"", "{name}");
+        }
+        let packed = file.join("Phim ảnh").join("deep").join("c.txt");
+        assert_eq!(
+            fs::read(unpacked.preview(&text(&packed)).unwrap()).unwrap(),
+            b""
+        );
+    }
+
+    #[test]
     fn of_previews_that_wait_only_the_newest_is_made() {
         let file = sample("unpack-turns", "a.zip");
         let unpacked = beside(&file);
@@ -384,9 +409,9 @@ mod tests {
                 }
                 waiting
             };
-            let older = ask("a.txt");
             let newer = ask("b.txt");
-            // The same file once more supersedes nothing.
+            let older = ask("a.txt");
+            // Back to the first: it is wanted after all.
             let again = ask("b.txt");
             drop(held);
 
