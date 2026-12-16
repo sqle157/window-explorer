@@ -3793,6 +3793,12 @@ async function read(name: string, text: string, cut = false) {
   return user;
 }
 
+/** The same for code, once its colours are asked for. */
+async function readCode(name: string, text: string) {
+  await read(name, text);
+  await waitFor(() => expect(asked()).toBeTruthy());
+}
+
 test.each(["words.txt", "App.TSX", "LICENSE", ".gitignore", "page.html"])("Space shows the text in %s, and its name", async (name) => {
   await read(name, "Tiếng Việt\n\tsecond line\n");
 
@@ -3886,7 +3892,7 @@ test("a text that could not be read is read again when the file changes", async 
 });
 
 test("code shows plain at once, and coloured when its colours come", async () => {
-  await read("a.ts", "const a = 1;\n");
+  await readCode("a.ts", "const a = 1;\n");
   const shown = looking()!.querySelector("pre")!;
   expect(shown.textContent).toBe("const a = 1;\n");
   expect(colours()).toEqual([]);
@@ -3901,7 +3907,7 @@ test("code shows plain at once, and coloured when its colours come", async () =>
 
 test("blocks are coloured as they come, the others staying plain", async () => {
   const text = "x\n".repeat(250);
-  await read("a.ts", text);
+  await readCode("a.ts", text);
   const [one, two, three] = [...looking()!.querySelectorAll("pre > div")];
   const { id, blocks } = asked();
   expect(blocks.map((block) => block.length)).toEqual([200, 200, 100]);
@@ -3912,6 +3918,14 @@ test("blocks are coloured as they come, the others staying plain", async () => {
   painted({ id, from: 2, blocks: [[red(blocks[2])]] });
   expect([one, two, three].map((block) => block.querySelectorAll("span").length)).toEqual([0, 1, 1]);
   expect(looking()!.querySelector("pre")!.textContent).toBe(text);
+});
+
+test("only the first part of very long code is coloured", async () => {
+  // Blocks of 100,000 letters.
+  await readCode("a.ts", `${"x".repeat(999)}\n`.repeat(400));
+
+  expect(asked().blocks.map((block) => block.length)).toEqual([100_000, 100_000]);
+  expect(looking()!.querySelectorAll("pre > div")).toHaveLength(4);
 });
 
 test("colours that come after the preview moved on change nothing", async () => {
@@ -3934,7 +3948,7 @@ test("colours that come after the preview moved on change nothing", async () => 
 test("code saved while it is shown keeps its colours where it is the same, until new ones come", async () => {
   const path = `${HOME}\\a.ts`;
   const same = "same\n".repeat(100);
-  await read("a.ts", `${same}old`);
+  await readCode("a.ts", `${same}old`);
   const shown = looking()!.querySelector("pre")!;
   painted({ id: asked().id, from: 0, blocks: [[red(same)], [red("old")]] });
   shown.scrollTop = 40;
@@ -3943,6 +3957,7 @@ test("code saved while it is shown keeps its colours where it is the same, until
   changed[path] = 1700000000000;
   await emit("folder-changed", HOME);
   await waitFor(() => expect(shown.textContent).toBe(`${same}new`));
+  await waitFor(() => expect(asked().blocks[1]).toBe("new"));
 
   expect(colours()).toEqual([[same, RED]]);
   expect([shown.scrollTop, document.activeElement]).toEqual([40, shown]);

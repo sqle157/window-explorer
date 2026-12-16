@@ -180,6 +180,9 @@ function blocksOf(text: string) {
   return blocks;
 }
 
+// Letters of a text that are coloured, from its start. Closing the preview
+// holds the window for longer the more there is in colour.
+const IN_COLOUR = 256 * 1024;
 /// Colours code; started with the first text and kept, the languages it has
 /// loaded with it.
 let painter: Worker | undefined;
@@ -214,8 +217,10 @@ function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; on
   // since changed serve where it is still the same.
   const [coloured, setColoured] = useState<{ text: string; pieces: Piece[] }[]>([]);
   useEffect(() => {
-    if (!blocks.length) return;
-    return paint(entry.name, blocks, ({ from, blocks: done }) =>
+    let letters = 0;
+    const first = blocks.filter((block) => (letters += block.length) <= IN_COLOUR);
+    if (!first.length) return;
+    return paint(entry.name, first, ({ from, blocks: done }) =>
       setColoured((before) => {
         const now = [...before];
         done.forEach((pieces, at) => (now[from + at] = { text: blocks[from + at], pieces }));
