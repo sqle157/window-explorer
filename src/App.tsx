@@ -212,7 +212,7 @@ const Lines = memo(({ text, pieces }: { text: string; pieces?: Piece[] }) => (
 /// the like to scroll it.
 function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; onError: () => void }) {
   const [got, setGot] = useState<{ text: string; cut: boolean } | null>(null);
-  const blocks = useMemo(() => blocksOf(got?.text ?? ""), [got]);
+  const blocks = useMemo(() => blocksOf(got?.text ?? ""), [got?.text]);
   // What each block was when it was coloured, and its pieces. Those of a text
   // since changed serve where it is still the same.
   const [coloured, setColoured] = useState<{ text: string; pieces: Piece[] }[]>([]);

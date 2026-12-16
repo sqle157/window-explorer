@@ -1,6 +1,7 @@
 // @vitest-environment node
 // As in the worker it runs in, there is no page.
-import { expect, test } from "vitest";
+import { bundledLanguages } from "shiki/langs";
+import { expect, test, vi } from "vitest";
 import { colour, languageOf, type Coloured, type Piece } from "./colour";
 
 let id = 0;
@@ -88,4 +89,25 @@ test("a newer request stops the one before it", async () => {
 
   expect(posted.length).toBe(before);
   expect(posted.flatMap((some) => some.blocks).length).toBeLessThan(400);
+});
+
+test("colouring that fails posts nothing, and leaves the worker to the next text", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const posted = vi.fn();
+  vi.stubGlobal("window", globalThis);
+  vi.stubGlobal("onmessage", null);
+  vi.stubGlobal("postMessage", posted);
+  await import("./colour.worker");
+  const tell = (name: string) => onmessage!.call(window, { data: { id: ++id, name, blocks: ["local a = 1\n"] } } as MessageEvent);
+  const lua = vi.spyOn(bundledLanguages, "lua").mockRejectedValue(new Error("gone"));
+
+  await tell("a.lua");
+  expect(said).toHaveBeenCalledOnce();
+  expect(posted).not.toHaveBeenCalled();
+
+  lua.mockRestore();
+  await tell("a.lua");
+  expect(posted).toHaveBeenCalledOnce();
+  said.mockRestore();
+  vi.unstubAllGlobals();
 });

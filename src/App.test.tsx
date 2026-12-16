@@ -3965,6 +3965,23 @@ test("code saved while it is shown keeps its colours where it is the same, until
   expect(colours()).toEqual([[same, RED], ["new", RED]]);
 });
 
+test("a file touched but not changed is not coloured again", async () => {
+  const path = `${HOME}\\a.ts`;
+  await readCode("a.ts", "const a = 1;");
+  const before = toColour.length;
+  const reads = () => calls.filter(([cmd]) => cmd === "read_text").length;
+  const read = reads();
+
+  // As from the core: the same text, in an answer of its own.
+  texts[path] = { ...texts[path]! };
+  changed[path] = 1700000000000;
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(reads()).toBe(read + 1));
+  await pause();
+
+  expect(toColour).toHaveLength(before);
+});
+
 test("a text cut short says so", async () => {
   await read("long.log", "the start", true);
   expect(looking()!.textContent).toContain("Only the first part is shown");
