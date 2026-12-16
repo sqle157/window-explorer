@@ -44,8 +44,16 @@ const THUMB_PAUSE = 120;
 // Thumbnails that could not be had, by address: not asked for again.
 // ponytail: until the app closes, as `noIcon`.
 const noThumb = new Set<string>();
-// Types shown whole in a preview: the ones the core's `content` scheme serves.
-const SHOWN = new Set("jpg jpeg png gif bmp webp avif ico".split(" "));
+// What shows each type in a preview. The types are the ones the core's
+// `content` scheme serves.
+const SHOWN = new Map(
+  Object.entries({
+    picture: "jpg jpeg png gif bmp webp avif ico",
+    video: "mp4 m4v mov mkv webm",
+    sound: "mp3 wav flac ogg opus m4a aac",
+    pdf: "pdf",
+  }).flatMap(([how, types]) => types.split(" ").map((type) => [type, how] as const)),
+);
 // Types whose files each carry their own icon; the rest share their type's.
 const OWN_ICON = new Set(["exe", "lnk", "ico", "cur", "ani", "scr", "url", "msi", "appref-ms"]);
 // For each type, the file whose icon stands for it: the first one seen.
@@ -150,30 +158,30 @@ const icon = (entry: Entry, side: number) => (
   />
 );
 
-/// What is in the entry: a picture whole, anything else its icon and what the
+/// What is in the entry: a picture, video, sound or PDF; anything else its icon and what the
 /// list says of it. Give it `lookKey` as `key`, so another entry, or the same
 /// one changed on disk, starts afresh.
 function Preview({ entry }: { entry: Entry }) {
   const [failed, setFailed] = useState(false);
-  const picture = !entry.isDir && SHOWN.has(typeOf(entry.name));
-  // A picture passed on the way, an arrow key held, is not asked for: large
-  // ones would hold up the window.
-  const waited = usePause(picture);
-  if (picture && !failed && !entry.online)
+  const how = entry.isDir ? undefined : SHOWN.get(typeOf(entry.name));
+  // A file passed on the way, an arrow key held, is not asked for: large
+  // pictures would hold up the window.
+  const waited = usePause(how !== undefined);
+  if (how && !failed && !entry.online) {
+    const src = `http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`;
+    const onError = () => setFailed(true);
     return (
       <>
-        {waited && (
-          <img
-            className="whole"
-            alt=""
-            draggable={false}
-            src={`http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`}
-            onError={() => setFailed(true)}
-          />
-        )}
+        {how === "sound" && icon(entry, PICTURE)}
+        {waited && how === "picture" && <img className="whole" alt="" draggable={false} src={src} onError={onError} />}
+        {waited && how === "video" && <video className="whole" controls autoPlay src={src} onError={onError} />}
+        {waited && how === "sound" && <audio controls autoPlay src={src} onError={onError} />}
+        {/* One that cannot be had shows the core's message in the frame. */}
+        {waited && how === "pdf" && <iframe title={entry.name} src={src} />}
         <p className="name">{entry.name}</p>
       </>
     );
+  }
   const about = [
     entry.modifiedMs ? dateFormat.format(entry.modifiedMs) : "",
     entry.isDir ? "" : sizeFormat.format(entry.size),
@@ -186,7 +194,7 @@ function Preview({ entry }: { entry: Entry }) {
       {entry.online && !entry.isDir ? (
         <p>This file is kept online only. Open it to download it.</p>
       ) : (
-        failed && <p>This picture cannot be shown.</p>
+        failed && <p>This file cannot be shown.</p>
       )}
     </div>
   );
@@ -205,8 +213,18 @@ function QuickLook({ entry, onArrow, onClose, onGone }: {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     dialog.current?.showModal();
-    return onGone;
+    // A PDF's viewer takes the keyboard when it opens or is clicked, and no
+    // key would reach the page again: taken back. Its wheel still scrolls.
+    const onBlur = () =>
+      setTimeout(() => document.activeElement instanceof HTMLIFrameElement && dialog.current?.focus());
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      onGone();
+    };
   }, []);
+  // A player clicked has the keyboard, and takes it along when it goes.
+  useEffect(() => dialog.current?.focus(), [lookKey(entry)]);
   return (
     <dialog
       ref={dialog}

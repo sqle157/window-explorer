@@ -3495,7 +3495,7 @@ test("Ctrl+H while renaming ends the rename and leaves the keyboard in the list"
 const looking = () => screen.queryByRole("dialog");
 /** The file whose content the preview asks the core for; null if it asks for none. */
 const lookedAt = () => {
-  const asked = [...looking()!.querySelectorAll("img")].map((img) => new URL(img.src)).filter((url) => url.host === "content.localhost");
+  const asked = [...looking()!.querySelectorAll("[src]")].map((one) => new URL(one.getAttribute("src")!)).filter((url) => url.host === "content.localhost");
   return asked.length ? asked[0].searchParams.get("path") : null;
 };
 
@@ -3638,6 +3638,93 @@ test("Space types a space in the rename, address and search fields", async () =>
   expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("p q");
 
   expect(looking()).toBeNull();
+});
+
+test("Space plays the selected video, with its controls", async () => {
+  const user = await look("film.mp4");
+
+  await user.keyboard(" ");
+
+  await shows(`${HOME}\\film.mp4`);
+  const video = looking()!.querySelector("video")!;
+  expect([video.controls, video.autoplay, video.muted]).toEqual([true, true, false]);
+  expect(looking()!.textContent).toBe("film.mp4");
+});
+
+test("Space plays the selected sound, with its icon and name", async () => {
+  const user = await look("song.FLAC");
+
+  await user.keyboard(" ");
+
+  await shows(`${HOME}\\song.FLAC`);
+  const audio = looking()!.querySelector("audio")!;
+  expect([audio.controls, audio.autoplay]).toEqual([true, true]);
+  expect(new URL(looking()!.querySelector("img")!.src).host).toBe("icon.localhost");
+  expect(within(looking()!).getByText("song.FLAC")).toBeTruthy();
+});
+
+test("Space shows the selected PDF in a frame named for it", async () => {
+  const user = await look("paper.pdf");
+
+  await user.keyboard(" ");
+
+  await shows(`${HOME}\\paper.pdf`);
+  expect(looking()!.querySelector("iframe")!.title).toBe("paper.pdf");
+});
+
+test("a player goes when the preview moves on or closes", async () => {
+  const user = await look("a.mp4", "b.mp3");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\a.mp4`);
+
+  await user.keyboard("{ArrowDown}");
+  expect(document.querySelector("video")).toBeNull();
+  await shows(`${HOME}\\b.mp3`);
+
+  await user.keyboard(" ");
+  expect(document.querySelector("audio")).toBeNull();
+});
+
+test.each(["film.mkv", "song.mp3"])("%s, if it cannot be decoded, says it cannot be shown", async (name) => {
+  const user = await look(name);
+  await user.keyboard(" ");
+  await shows(`${HOME}\\${name}`);
+
+  fireEvent.error(looking()!.querySelector("video, audio")!);
+
+  expect(lookedAt()).toBeNull();
+  expect(looking()!.textContent).toContain("cannot be shown");
+  expect(looking()!.querySelector("img")).toBeTruthy();
+});
+
+test("the preview takes the keyboard back from a PDF's frame", async () => {
+  const user = await look("a.pdf");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\a.pdf`);
+
+  // As the viewer does when it opens or is clicked.
+  looking()!.querySelector("iframe")!.focus();
+  fireEvent.blur(window);
+
+  await waitFor(() => expect(document.activeElement).toBe(looking()));
+  await user.keyboard("{Escape}");
+  expect(looking()).toBeNull();
+});
+
+test("after a click in a player the next file still leaves the keyboard with the preview", async () => {
+  const user = await look("a.mp4", "b.jpg", "c.jpg");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\a.mp4`);
+  const video = looking()!.querySelector("video")!;
+  // A click gives a real player the keyboard.
+  video.tabIndex = -1;
+  video.focus();
+  expect(document.activeElement).toBe(video);
+
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(looking());
+  await user.keyboard("{ArrowDown}");
+  await shows(`${HOME}\\c.jpg`);
 });
 
 test("a file of a type not previewed shows its icon, name, size and date", async () => {

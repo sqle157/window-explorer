@@ -357,6 +357,17 @@ main {
   object-fit: contain;
 }
 
+.look iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.look audio {
+  width: min(480px, 100%);
+}
+
 .look p {
   margin: 0;
   max-width: 100%;
