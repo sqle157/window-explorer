@@ -1,13 +1,13 @@
 //! Files in archives, copied out to a folder of the app's own to be shown or
 //! opened from there.
 
-use crate::{archive, fileops, search};
+use crate::{archive, fileops};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// How much may be unpacked for a preview: up to 1 s of a zip, 3 s of a 7z.
@@ -23,8 +23,8 @@ pub struct Unpacked {
     root: PathBuf,
     limit: u64,
     made: AtomicU64,
-    /// Counts the previews asked for.
-    newest: Arc<AtomicU64>,
+    /// The file a preview was asked for last.
+    newest: Mutex<PathBuf>,
     /// The latest previews, the newest last. Held while one is made.
     kept: Mutex<VecDeque<(Source, PathBuf)>>,
 }
@@ -54,13 +54,18 @@ impl Unpacked {
     /// it would take long, or once a later one is asked for. Windows shows
     /// nothing meanwhile. The copies of the latest few serve again.
     pub fn preview(&self, path: &str) -> Result<PathBuf, String> {
-        let superseded = search::turn(self.newest.clone());
         let (file, archive) = packed(path)?;
+        let newest = || {
+            self.newest
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        *newest() = file.to_path_buf();
         let mut kept = self
             .kept
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if superseded() {
+        if *newest() != file {
             return Err("Another preview was asked for".into());
         }
         let now = archive.metadata().map_err(|e| e.to_string())?;
@@ -148,15 +153,23 @@ fn protect(file: &Path, on: bool) -> std::io::Result<()> {
     fs::set_permissions(file, permissions)
 }
 
-/// Removes a copy with its folder, if no program holds it.
-fn discard(folder: &Path) {
+/// Write-protects the copy in `folder`, or ends that.
+fn guard(folder: &Path, on: bool) {
     for copy in fs::read_dir(folder).into_iter().flatten().flatten() {
         // Not through a link, to a file that is not ours.
         if copy.file_type().is_ok_and(|kind| kind.is_file()) {
-            let _ = protect(&copy.path(), false);
+            let _ = protect(&copy.path(), on);
         }
     }
-    let _ = fs::remove_dir_all(folder);
+}
+
+/// Removes a copy with its folder, if no program holds it.
+fn discard(folder: &Path) {
+    guard(folder, false);
+    if fs::remove_dir_all(folder).is_err() {
+        // Held: still not to be saved into, as it goes the next time.
+        guard(folder, true);
+    }
 }
 
 #[cfg(test)]
@@ -331,28 +344,57 @@ mod tests {
     }
 
     #[test]
+    fn a_small_archive_with_a_huge_file_in_it_is_refused() {
+        let dir = temp("unpack-bomb");
+        let zeros = fs::File::create(dir.join("a.txt")).unwrap();
+        zeros.set_len(4 * 1024 * 1024).unwrap();
+        drop(zeros);
+        let made = std::process::Command::new(r"C:\Windows\System32\tar.exe")
+            .args(["-a", "-c", "-f", "a.tgz", "a.txt"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut unpacked = beside(&dir.join("x"));
+        unpacked.limit = 1024 * 1024;
+        assert!(fs::metadata(dir.join("a.tgz")).unwrap().len() < unpacked.limit);
+
+        let refused = unpacked
+            .preview(&text(&dir.join("a.tgz").join("a.txt")))
+            .unwrap_err();
+
+        assert!(refused.contains("too large"), "{refused}");
+        assert_eq!(copies(&unpacked), [""; 0]);
+    }
+
+    #[test]
     fn of_previews_that_wait_only_the_newest_is_made() {
         let file = sample("unpack-turns", "a.zip");
         let unpacked = beside(&file);
         let held = unpacked.kept.lock().unwrap();
 
         std::thread::scope(|scope| {
-            let ask = |name: &str, before: usize| {
+            let ask = |name: &str| {
                 let path = text(&file.join(name));
                 let unpacked = &unpacked;
                 let waiting = scope.spawn(move || unpacked.preview(&path));
-                // Until it stands in line: its turn is taken before the lock.
-                while unpacked.newest.load(Ordering::SeqCst) <= before as u64 {
+                // Until it stands in line: it is noted before the lock.
+                while *unpacked.newest.lock().unwrap() != file.join(name) {
                     std::thread::yield_now();
                 }
                 waiting
             };
-            let older = ask("a.txt", 0);
-            let newer = ask("b.txt", 1);
+            let older = ask("a.txt");
+            let newer = ask("b.txt");
+            // The same file once more supersedes nothing.
+            let again = ask("b.txt");
             drop(held);
 
             assert!(older.join().unwrap().is_err());
-            assert!(newer.join().unwrap().is_ok());
+            assert_eq!(
+                newer.join().unwrap().unwrap(),
+                again.join().unwrap().unwrap()
+            );
         });
         assert_eq!(copies(&unpacked), ["b.txt"]);
     }
@@ -428,6 +470,10 @@ mod tests {
 
         assert_eq!(copies(&unpacked), ["ok.txt"]);
         // Neither shown nor touched.
+        assert_eq!(
+            fs::read_to_string(dir.join("secret.txt")).unwrap(),
+            "secret"
+        );
         fs::write(dir.join("secret.txt"), "still mine").unwrap();
     }
 
@@ -459,6 +505,8 @@ mod tests {
             .unwrap();
         next.clear();
         assert!(copy.exists());
+        // Still not to be saved into: it goes the next time.
+        assert!(fs::metadata(&copy).unwrap().permissions().readonly());
         let again = beside(&file);
         assert!(again.preview(&text(&file.join("b.txt"))).is_ok());
         drop(held);

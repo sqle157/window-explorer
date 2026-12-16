@@ -4864,3 +4864,45 @@ test("a file in an archive that cannot be opened says so", async () => {
 
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("cannot be read"));
 });
+
+test("text in an archive that was replaced is taken out of it again", async () => {
+  const path = `${ZIP}\\a.txt`;
+  texts[`${COPY}\\a.txt`] = { text: "old words", cut: false };
+  const user = await packedFiles("a.txt");
+  await user.keyboard(" ");
+  await waitFor(() => expect(looking()!.querySelector("pre")?.textContent).toBe("old words"));
+
+  const kept = disk[ZIP];
+  disk[ZIP] = { ...(kept as object), entries: [{ ...file("a.txt", path), packed: true, modifiedMs: 1700000000000 }] };
+  texts[`${COPY}\\a.txt`] = { text: "new words", cut: false };
+  await user.keyboard("{F5}");
+  try {
+    await waitFor(() => expect(done("unpack")).toEqual([["unpack", path], ["unpack", path]]));
+    await waitFor(() => expect(looking()!.querySelector("pre")?.textContent).toBe("new words"));
+  } finally {
+    disk[ZIP] = kept;
+  }
+});
+
+test("an answer for the archive before it was replaced comes too late", async () => {
+  const path = `${ZIP}\\a.txt`;
+  texts[`${COPY}\\a.txt`] = { text: "new words", cut: false };
+  let refuse = (_: string) => {};
+  slow[`copy of ${path}`] = new Promise((_, no) => (refuse = no));
+  const user = await packedFiles("a.txt");
+  await user.keyboard(" ");
+  await waitFor(() => expect(done("unpack")).toHaveLength(1));
+
+  const kept = disk[ZIP];
+  disk[ZIP] = { ...(kept as object), entries: [{ ...file("a.txt", path), packed: true, modifiedMs: 1700000000000 }] };
+  delete slow[`copy of ${path}`];
+  await user.keyboard("{F5}");
+  try {
+    await waitFor(() => expect(looking()!.querySelector("pre")?.textContent).toBe("new words"));
+    refuse("It is gone.");
+    await pause();
+    expect(looking()!.textContent).not.toContain("It is gone");
+  } finally {
+    disk[ZIP] = kept;
+  }
+});

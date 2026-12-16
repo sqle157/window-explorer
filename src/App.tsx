@@ -294,12 +294,15 @@ function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) 
   useEffect(() => {
     if (!entry.packed || !how || !waited) return;
     let late = false;
+    setCopy(null);
+    setRefused(null);
     invoke<string>("unpack", { path: entry.path }).then(
       (path) => late || setCopy(path),
       (why) => late || setRefused(String(why)),
     );
     return () => void (late = true);
-  }, [waited]);
+    // Again when the archive was replaced.
+  }, [waited, entry.modifiedMs]);
   if (entry.packed && how && !copy && !refused)
     return (
       <>

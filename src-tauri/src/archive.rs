@@ -84,7 +84,7 @@ pub fn copy_out(file: &Path, to: &Path, limit: Option<u64>, owner: isize) -> Res
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("zip"))
         })
         .and_then(|archive| archive.metadata().ok())
-        .map(|archive| archive.len());
+        .map_or(0, |archive| archive.len());
     let to = to.to_path_buf();
     let copied = on_shell(file, move |file| {
         // SAFETY: plain COM calls on objects created and kept on this thread;
@@ -96,7 +96,8 @@ pub fn copy_out(file: &Path, to: &Path, limit: Option<u64>, owner: isize) -> Res
             if kind.contains(SFGAO_FOLDER) && !kind.contains(SFGAO_STREAM) {
                 return Ok(Err("Not a file"));
             }
-            let size = whole.unwrap_or_else(|| item.GetUInt64(&PKEY_Size).unwrap_or(0));
+            // And a small archive can hold a huge file.
+            let size = item.GetUInt64(&PKEY_Size).unwrap_or(u64::MAX).max(whole);
             if limit.is_some_and(|limit| size > limit) {
                 return Ok(Err(
                     "This file is too large to be shown from an archive. Open it to see it.",
