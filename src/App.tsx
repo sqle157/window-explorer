@@ -242,7 +242,10 @@ function QuickLook({ entry, onArrow, onClose, onGone }: {
         // Escape would also clear the search behind.
         e.stopPropagation();
         // Not the press that opened it, still held down.
-        if (!e.repeat) onClose();
+        if (e.repeat) return;
+        // Out of a player's full screen first.
+        if (e.key === "Escape" && document.fullscreenElement) void document.exitFullscreen();
+        else onClose();
       }}
     >
       <Preview key={lookKey(entry)} entry={entry} />

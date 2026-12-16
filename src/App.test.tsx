@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
@@ -3709,6 +3709,27 @@ test("the preview takes the keyboard back from a PDF's frame", async () => {
   await waitFor(() => expect(document.activeElement).toBe(looking()));
   await user.keyboard("{Escape}");
   expect(looking()).toBeNull();
+});
+
+test("Escape in a full-screen video leaves full screen only", async () => {
+  const user = await look("a.mp4");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\a.mp4`);
+  let full: Element | null = looking()!.querySelector("video");
+  const exitFullscreen = vi.fn(async () => void (full = null));
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => full });
+  Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exitFullscreen });
+  try {
+    await user.keyboard("{Escape}");
+    expect(exitFullscreen).toHaveBeenCalledOnce();
+    expect(looking()).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    expect(looking()).toBeNull();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(document, "exitFullscreen");
+  }
 });
 
 test("after a click in a player the next file still leaves the keyboard with the preview", async () => {
