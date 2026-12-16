@@ -821,8 +821,8 @@ Everything else (the size of the overlay, the side the pane is on, the limits in
 
 | # | Slice | Depends on | Status |
 |---|---|---|---|
-| 1 | Quick Look for pictures | — | next |
-| 2 | Video, sound and PDF | 1 | |
+| 1 | Quick Look for pictures | — | done, see "Slice 1: Quick Look for pictures" |
+| 2 | Video, sound and PDF | 1 | next |
 | 3 | Text and code, uncoloured | 1 | |
 | 4 | Code colours | 3 | |
 | 5 | The preview pane | 1 | |
@@ -864,6 +864,48 @@ Escape inside the PDF viewer is the trap here: its frame takes the keyboard.
 - **4. Code colours** — shiki, loaded when the first code file is previewed, colouring by extension with the theme the app uses; the plain text shows first and stays if colouring fails or the file is too long to colour without a stall (the length is measured in the slice).
 - **5. The preview pane** — Alt+P or its button shows the same preview beside the panes, following the selection after a short pause so that holding Down asks for nothing on the way; video does not start by itself there; the list keeps the keyboard.
 - **6. The pane is kept in the session** — decision 3: shown or not is saved and restored; a session without the field opens without the pane.
+
+### Video and PDF from a scheme (2026-12-16)
+
+A throwaway app (debug build, WebView2) with a scheme answering byte ranges, each answer capped. The video: 1.6 GB, 1080p at 80 Mbit/s, its index at the end of the file.
+
+| Measure | 1 MB answers | 8 MB answers |
+|---|---|---|
+| First frame | 54 ms | 163 ms |
+| Seek to 95% of the length | about 1.9 s | about 0.7 s |
+| Core's memory while playing | 7 MB | 7 MB |
+| All the app's processes, before and while playing | 160 and 471 MB | 154 and 491 MB |
+
+- The player asks for an open-ended range, takes the shorter answer and asks on from there; the file is never read whole. No frames were dropped.
+- A PDF opens in WebView2's own viewer in a frame. Once clicked, the viewer has the keyboard and **Escape does not reach the page**; slice 2 has to solve that.
+- The re-plan trigger did not fire: slice 2 stays as designed.
+
+### Slice 1: Quick Look for pictures (2026-12-16)
+
+Space shows the entry the keyboard is on over the window: a picture whole, anything else its large icon, name, size and date. The arrow keys move the selection as in the list and the preview follows; Space, Escape or a click beside the picture closes it.
+
+- **The scheme:** `http://content.localhost/?path=…&v=<modified time>` (`src-tauri/src/content.rs`). `asked` takes only full plain paths whose type is on a fixed list (jpg, jpeg, png, gif, bmp, webp, avif, ico) and answers with that type and `nosniff`; anything else is a 400. `v` is for the page alone: a changed file is a new address. SVG is left out because it can carry script, TIFF and HEIC because WebView2 does not decode them; they show as any other file.
+- **Read whole, at most 200 MB**, so that a huge file named `.jpg` cannot fill the memory. No ranges yet: slice 2 brings them with the video that needs them. No handle is kept.
+- **Online-only files:** an `<img>` cannot say why it failed, so the listing says it up front: `Entry.online`, from the attributes the folder read already returns. The page then asks for nothing. The core refuses such a file too.
+- **The window over the list is the browser's own modal `<dialog>`**, so nothing behind it takes a click or a key. Its key handler gives arrows to the list's own handler and ignores the rest, so Delete, F2, Enter and paste do nothing. The keys taken on the window (tabs, views, split, hidden entries) wait while a dialog is open (`covered`); F5 still works.
+- **A pause of 120 ms before a picture is asked for**, the thumbnails' pause. Trade-off: every picture comes that much later, the first one too.
+
+Measured in the debug build on twenty photos of 8000 × 6000 (33 MB each), 120 Hz display, Down held at a keyboard's rate:
+
+| | Without the pause | With it |
+|---|---|---|
+| Worst frame | 508 ms | 25 ms |
+| Last photo shown after the key was let go | 3.1 s | 0.34 s |
+
+One such photo shows 0.43 s after the key, 0.31 s without the pause. The core stays at about 20 MB.
+
+Checked in the running app: the look (screenshots of a small picture at its own size, a large one fitted, a file kept online only); a picture renamed by another program while shown; a torn picture; Delete, Enter and Ctrl+W with the preview open, the folder untouched; Space and Escape closing it with the list keeping the keyboard and the selection; the scheme refusing a text file and an online-only one asked for from the page.
+
+Review outcome: nothing blocking. Taken: a second stream inside a file (`a.html:x.png`) is refused; a file that grows while it is read is cut at the limit; a folder kept online only is not called a file; the preview closes when its folder is removed and the one above opens. Checking the review's questions in the app found that Tab took the keyboard out of the preview for good, with nothing in it to go to; Tab now does nothing there (slice 2, with a player's controls in it, has to look at this again). A click on the picture keeps the keyboard. Left: for a link to an online-only file the folder's preview says the picture cannot be shown where a search hit's says why; neither reads it.
+
+Seen once: a run of the core's tests never ended. Its preview tests had finished; which test hung is not known, and 145 runs since have passed.
+
+Not checked: a real OneDrive placeholder (the offline attribute, set by hand, stood in for it), the grid and columns by eye (tests only), a display scaled above 100%.
 
 ## Deferred
 
