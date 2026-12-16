@@ -21,6 +21,23 @@ const disk: Record<string, unknown> = {
   [`${HOME}\\Docs`]: { path: `${HOME}\\Docs`, parent: HOME, entries: [] },
   "C:\\Users": { path: "C:\\Users", parent: "C:\\", entries: [dir("me", HOME)] },
   "C:\\": { path: "C:\\", parent: null, entries: [dir("Users", "C:\\Users")] },
+  // An archive, there once a test puts `a.zip` among the files of the home folder.
+  [`${HOME}\\a.zip`]: {
+    path: `${HOME}\\a.zip`,
+    parent: HOME,
+    packed: true,
+    entries: [
+      { ...dir("in", `${HOME}\\a.zip\\in`), packed: true },
+      { ...file("b.jpg", `${HOME}\\a.zip\\b.jpg`), packed: true },
+      { ...file("inner.zip", `${HOME}\\a.zip\\inner.zip`), packed: true },
+    ],
+  },
+  [`${HOME}\\a.zip\\in`]: {
+    path: `${HOME}\\a.zip\\in`,
+    parent: `${HOME}\\a.zip`,
+    packed: true,
+    entries: [{ ...file("c.txt", `${HOME}\\a.zip\\in\\c.txt`), packed: true }],
+  },
 };
 
 // What `search` answers for each query; anything else fails.
@@ -4537,4 +4554,178 @@ test("a session from before the preview pane starts without it", async () => {
   // Nothing to put right: the session is not written again for it.
   await pause();
   expect(savedSessions).toEqual([]);
+});
+
+// Archives: opened like a folder, and read only.
+
+const ZIP = `${HOME}\\a.zip`;
+/** The home folder with `a.zip` in it, opened, and the list with the keyboard. */
+async function inZip() {
+  const user = await look("a.zip", "x.txt");
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(address()).toBe(ZIP));
+  return user;
+}
+const done = (cmd: string) => calls.filter(([one]) => one === cmd);
+
+test("Enter and a double click go into an archive, and into a folder in it", async () => {
+  const user = await look("a.zip");
+  await user.dblClick(screen.getByText("a.zip"));
+  await waitFor(() => expect(address()).toBe(ZIP));
+
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(address()).toBe(`${ZIP}\\in`));
+  expect(screen.getByText("c.txt")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(address()).toBe(ZIP));
+  expect(done("open_path")).toEqual([]);
+});
+
+test("Ctrl+Enter opens an archive with its own program", async () => {
+  const user = await look("a.zip");
+
+  await user.keyboard("{Control>}{Enter}{/Control}");
+
+  await waitFor(() => expect(done("open_path")).toEqual([["open_path", ZIP]]));
+  expect(address()).toBe(HOME);
+});
+
+test.each(["a.docx", "a.gz", "zip"])("%s is no archive: Enter opens it with its program", async (name) => {
+  const user = await look(name);
+
+  await user.keyboard("{Enter}");
+
+  await waitFor(() => expect(done("open_path")).toEqual([["open_path", `${HOME}\\${name}`]]));
+  expect(address()).toBe(HOME);
+});
+
+test.each(["a.7z", "A.RAR", "a.tar", "a.tgz", "a.tar.gz"])("%s is an archive", async (name) => {
+  const user = await look(name);
+
+  await user.keyboard("{Enter}");
+
+  await waitFor(() => expect(done("list_dir")).toContainEqual(["list_dir", `${HOME}\\${name}`]));
+  expect(done("open_path")).toEqual([]);
+});
+
+test("Up selects the folder or archive just left", async () => {
+  const user = await look("0.txt", "a.zip");
+  await user.dblClick(screen.getByText("a.zip"));
+  await waitFor(() => expect(address()).toBe(ZIP));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(address()).toBe(`${ZIP}\\in`));
+
+  await user.click(screen.getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(address()).toBe(ZIP));
+  filesList().focus();
+  await user.keyboard("{Backspace}");
+  await waitFor(() => expect(address()).toBe(HOME));
+
+  expect(picked()).toEqual(["a.zip"]);
+});
+
+test("in columns an archive shows beside its folder", async () => {
+  const user = await look("a.zip");
+  await columnsKey(user);
+
+  await user.keyboard("{ArrowRight}");
+  await waitFor(() => expect(address()).toBe(ZIP));
+  await waitFor(() => expect(screen.getByLabelText(HOME).querySelector(".on-way")?.textContent).toBe("a.zip"));
+
+  await user.keyboard("{ArrowLeft}");
+  await waitFor(() => expect(address()).toBe(HOME));
+});
+
+test.each([
+  ["Delete", "{Delete}"],
+  ["F2", "{F2}"],
+  ["Ctrl+X", "{Control>}x{/Control}"],
+  ["Ctrl+V", "{Control>}v{/Control}"],
+  ["Ctrl+Shift+X", "{Control>}{Shift>}x{/Shift}{/Control}"],
+  ["Ctrl+Shift+N", "{Control>}{Shift>}n{/Shift}{/Control}"],
+])("%s in an archive changes nothing and says why", async (_, key) => {
+  const user = await inZip();
+  const before = calls.length;
+
+  await user.keyboard(key);
+
+  expect(screen.getByRole("alert").textContent).toContain("read only");
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  await pause();
+  expect(calls.slice(before)).toEqual([]);
+});
+
+test.each([
+  ["{Control>}c{/Control}", "Copying out"],
+  ["{Control>}{Shift>}c{/Shift}{/Control}", "Copying out"],
+  ["{ArrowDown}{Enter}", "cannot be opened"],
+  ["{ArrowDown}{ArrowDown}{Enter}", "cannot be opened"],
+  ["{ArrowDown}{Control>}{Enter}{/Control}", "cannot be opened"],
+])("%s in an archive says it is not there yet", async (key, says) => {
+  const user = await inZip();
+  const before = calls.length;
+
+  await user.keyboard(key);
+
+  expect(screen.getByRole("alert").textContent).toContain(says);
+  expect(calls.slice(before)).toEqual([]);
+});
+
+test("the keys act as usual on what a search from an archive finds", async () => {
+  const user = await inZip();
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await user.click(await screen.findByText("report.txt"));
+  filesList().focus();
+
+  await user.keyboard("{Delete}");
+
+  await waitFor(() => expect(done("delete").length + gone.length).toBeGreaterThan(0));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("entries in an archive have their type's icon, and nothing in them is asked for", async () => {
+  const user = await inZip();
+  const asks = (name: string) => {
+    const img = screen.getByText(name).closest("tr, .cell")!.querySelector("img")!;
+    return Object.fromEntries(new URL(img.getAttribute("src")!).searchParams);
+  };
+  expect(asks("in")).toEqual({ folder: "1", size: "16" });
+  expect(asks("b.jpg")).toEqual({ type: "jpg", size: "16" });
+
+  await gridKey(user);
+  await new Promise((wait) => setTimeout(wait, 200));
+  expect(asks("b.jpg")).toEqual({ type: "jpg", size: "96" });
+
+  await user.click(screen.getByText("b.jpg"));
+  filesList().focus();
+  await user.keyboard(" ");
+  await new Promise((wait) => setTimeout(wait, 200));
+  expect(lookedAt()).toBeNull();
+  expect(looking()!.textContent).toContain("cannot be shown yet");
+});
+
+test("a type whose icon cannot be had shows the plain one", async () => {
+  await inZip();
+  const img = screen.getByText("b.jpg").closest("tr")!.querySelector("img")!;
+
+  fireEvent.error(img);
+
+  expect(img.src).toMatch(/^data:/);
+});
+
+test("a tab in an archive is saved and comes back in it", async () => {
+  await inZip();
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([ZIP])));
+  cleanup();
+
+  session = onePane([`${ZIP}\\in`]);
+  start();
+  await waitFor(() => expect(address()).toBe(`${ZIP}\\in`));
+  cleanup();
+
+  // The archive is gone since.
+  gone = [ZIP, `${ZIP}\\in`];
+  start();
+  await waitFor(() => expect(address()).toBe(HOME));
 });

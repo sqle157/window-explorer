@@ -15,11 +15,17 @@ import {
 import type { Ask, Coloured, Piece } from "./colour";
 import "./App.css";
 
-type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean; online?: boolean };
+type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean; online?: boolean; packed?: boolean };
 /// Whether entries Windows marks hidden are listed, and the switch:
 /// one choice for the window.
 const Hidden = createContext({ shown: false, toggle: () => {} });
-type Listing = { path: string; parent: string | null; entries: Entry[] };
+/// `packed`, of a listing or an entry: in an archive, which is read only.
+type Listing = { path: string; parent: string | null; packed?: boolean; entries: Entry[] };
+// Opened like folders. The core's `ENDINGS` says the same.
+const ARCHIVES = /\.(zip|7z|rar|tar|tgz|tar\.gz)$/i;
+/// Whether the entry is gone into rather than opened. An archive in an archive
+/// is not: Windows does not look into it.
+const enters = (entry: Entry) => entry.isDir || (!entry.packed && ARCHIVES.test(entry.name));
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
 /// How a tab shows its entries.
@@ -97,15 +103,19 @@ function iconPath(entry: Entry) {
 
 /** The address of the entry's icon in the core's `icon` scheme, drawn `side` pixels wide; the plain one if it could not be had. */
 function iconOf(entry: Entry, side: number) {
+  const size = window.devicePixelRatio > 1 ? side * 2 : side;
+  // By type: Windows would open the archive for each of them.
+  if (entry.packed)
+    return `http://icon.localhost/?${entry.isDir ? "folder=1" : `type=${encodeURIComponent(typeOf(entry.name))}`}&size=${size}`;
   const path = iconPath(entry);
   if (noIcon.has(path)) return PLAIN_ICON;
-  return `http://icon.localhost/?path=${encodeURIComponent(path)}&size=${window.devicePixelRatio > 1 ? side * 2 : side}`;
+  return `http://icon.localhost/?path=${encodeURIComponent(path)}&size=${size}`;
 }
 
 /// The address of the entry's thumbnail, or null where it has none to ask
 /// for. It names when the file last changed, so a changed file is asked anew.
 function thumbOf(entry: Entry) {
-  if (entry.isDir || !THUMBS.has(typeOf(entry.name))) return null;
+  if (entry.isDir || entry.packed || !THUMBS.has(typeOf(entry.name))) return null;
   const size = window.devicePixelRatio > 1 ? PICTURE * 2 : PICTURE;
   const address = `http://icon.localhost/?path=${encodeURIComponent(entry.path)}&size=${size}&thumb=1&v=${entry.modifiedMs}`;
   return noThumb.has(address) ? null : address;
@@ -113,9 +123,9 @@ function thumbOf(entry: Entry) {
 
 /// An icon did not load: the blank sheet from now on.
 function iconFailed(e: React.SyntheticEvent<HTMLImageElement>) {
+  if (e.currentTarget.src === PLAIN_ICON) return;
   const asked = new URL(e.currentTarget.src).searchParams.get("path");
-  if (asked === null) return; // The plain icon itself.
-  noIcon.add(asked);
+  if (asked !== null) noIcon.add(asked);
   e.currentTarget.src = PLAIN_ICON;
 }
 
@@ -274,7 +284,7 @@ function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) 
     setFailed(false);
     setNotText(false);
   }, [entry.modifiedMs]);
-  const how = entry.isDir ? undefined : SHOWN.get(typeOf(entry.name));
+  const how = entry.isDir || entry.packed ? undefined : SHOWN.get(typeOf(entry.name));
   // A file passed on the way, an arrow key held, is not asked for: large
   // pictures would hold up the window.
   const waited = usePause(how !== undefined && !beside) || beside;
@@ -303,7 +313,9 @@ function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) 
       {icon(entry, PICTURE)}
       <p className="name">{entry.name}</p>
       {about.length > 0 && <p>{about.join(" · ")}</p>}
-      {entry.online && !entry.isDir ? (
+      {entry.packed && !entry.isDir ? (
+        <p>A file in an archive cannot be shown yet.</p>
+      ) : entry.online && !entry.isDir ? (
         <p>This file is kept online only. Open it to download it.</p>
       ) : (
         failed && <p>This file cannot be shown.</p>
@@ -787,8 +799,10 @@ function Tab({
     results?.truncated && "Showing the first 500 results",
   ].filter(Boolean);
 
-  function open(entry: Entry) {
-    if (entry.isDir) go(entry.path);
+  /// `own`: an archive in its own program, not as a folder.
+  function open(entry: Entry, own = false) {
+    if (entry.isDir || (enters(entry) && !own)) go(entry.path);
+    else if (entry.packed) setError("A file in an archive cannot be opened yet.");
     else invoke("open_path", { path: entry.path }).catch((e) => setError(String(e)));
   }
 
@@ -1076,7 +1090,7 @@ function Tab({
   }
 
   function up() {
-    if (listing?.parent) go(listing.parent);
+    if (listing?.parent) go(listing.parent, true, false, listing.path);
   }
 
   // The Back step on its way, while it is still the newest thing asked for: a
@@ -1136,14 +1150,20 @@ function Tab({
 
   function onKeyDown(e: React.KeyboardEvent) {
     const entry = current;
-    if (e.key === "ArrowDown") move(across(), e.shiftKey);
+    const letter = e.ctrlKey ? e.key.toLowerCase() : "";
+    // What is found from an archive is not in it.
+    const packed = listing?.packed && !results;
+    if (packed && (e.key === "Delete" || e.key === "F2" || letter === "x" || (letter === "v" && !e.shiftKey) || (letter === "n" && e.shiftKey)))
+      setError("An archive is read only: nothing in it can be changed.");
+    else if (packed && letter === "c") setError("Copying out of an archive is not possible yet.");
+    else if (e.key === "ArrowDown") move(across(), e.shiftKey);
     else if (e.key === "ArrowUp") move(-across(), e.shiftKey);
     else if (e.key === "ArrowRight" && mode === "grid") move(1, e.shiftKey);
     else if (e.key === "ArrowLeft" && mode === "grid") move(-1, e.shiftKey);
     // Between columns: into the selected folder, or out to the one above,
     // where the folder just left is the one selected.
     else if (e.key === "ArrowRight" && columnsOn) {
-      if (entry?.isDir && rows.size === 1) go(entry.path);
+      if (entry && enters(entry) && rows.size === 1) go(entry.path);
     } else if (e.key === "ArrowLeft" && columnsOn) {
       if (listing?.parent) go(listing.parent, true, false, listing.path);
     }
@@ -1156,7 +1176,7 @@ function Tab({
     else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "x") send(true);
     // With two panes Tab goes to the other one's list; Ctrl+Tab is the tabs'.
     else if (e.key === "Tab" && !e.ctrlKey && !e.altKey && onSwitch) onSwitch();
-    else if (e.key === "Enter" && entry) open(entry);
+    else if (e.key === "Enter" && entry) open(entry, e.ctrlKey);
     else if (e.key === " " && entry && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       // Not the press that closed the preview, still held down.
       if (!e.repeat) setLooking(true);
