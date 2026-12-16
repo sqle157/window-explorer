@@ -87,6 +87,7 @@ main {
 
 .bar {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 6px;
   border-bottom: 1px solid var(--line);
@@ -107,8 +108,14 @@ main {
   display: contents;
 }
 
+/* Room for some of the path; what then does not fit goes on a second line. */
+.bar form input {
+  min-width: 120px;
+}
+
 .bar input[type="search"] {
-  flex: 0 1 220px;
+  flex: 1 1 140px;
+  max-width: 220px;
 }
 
 .notice {
@@ -473,10 +480,6 @@ main > .pane {
 
 /* A narrow pane, as two beside a preview: room for the names first. */
 @container (max-width: 360px) {
-  .bar {
-    flex-wrap: wrap;
-  }
-
   .files :is(th, td):nth-child(2) {
     display: none;
   }
