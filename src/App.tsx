@@ -44,16 +44,24 @@ const THUMB_PAUSE = 120;
 // Thumbnails that could not be had, by address: not asked for again.
 // ponytail: until the app closes, as `noIcon`.
 const noThumb = new Set<string>();
-// What shows each type in a preview. The types are the ones the core's
-// `content` scheme serves.
+// What shows each type in a preview. All but text are the types the core's
+// `content` scheme serves. Whether a file holds text is the core's to say.
 const SHOWN = new Map(
   Object.entries({
     picture: "jpg jpeg png gif bmp webp avif ico",
     video: "mp4 m4v mov mkv webm",
     sound: "mp3 wav flac ogg opus m4a aac",
     pdf: "pdf",
+    text:
+      "txt text log md markdown rst tex csv tsv diff patch srt vtt " +
+      "json jsonc json5 jsonl ndjson xml xsd xsl xslt yaml yml toml ini cfg conf config properties env lock reg inf " +
+      "html htm xhtml svg css scss sass less js mjs cjs jsx ts mts cts tsx vue svelte astro map graphql gql " +
+      "c h cc cpp cxx hh hpp hxx cs csproj sln vb fs fsx java kt kts gradle groovy scala clj go rs swift m mm dart zig " +
+      "py pyi rb php pl pm lua r jl ex exs erl hs ml asm s sql proto tf hcl cmake mk dockerfile " +
+      "sh bash zsh fish bat cmd ps1 psm1 psd1 vbs ahk " +
+      "gitignore gitattributes gitmodules gitconfig dockerignore editorconfig npmrc nvmrc prettierrc eslintrc babelrc bashrc profile",
   }).flatMap(([how, types]) => types.split(" ").map((type) => [type, how] as const)),
-);
+).set("", "text"); // `LICENSE`, `Makefile`
 // Types whose files each carry their own icon; the rest share their type's.
 const OWN_ICON = new Set(["exe", "lnk", "ico", "cur", "ani", "scr", "url", "msi", "appref-ms"]);
 // For each type, the file whose icon stands for it: the first one seen.
@@ -158,16 +166,52 @@ const icon = (entry: Entry, side: number) => (
   />
 );
 
-/// What is in the entry: a picture, video, sound or PDF; anything else its icon and what the
+// Lines in one block of a text: the browser then skips the blocks off screen.
+// In one piece, half a megabyte takes seconds to draw each step of a scroll.
+const BLOCK = 100;
+
+/// The first part of a text file. It takes the keyboard, for Page Down and
+/// the like to scroll it.
+function Text({ path, onNone, onError }: { path: string; onNone: () => void; onError: () => void }) {
+  const [got, setGot] = useState<{ text: string; cut: boolean } | null>(null);
+  const shown = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    invoke<{ text: string; cut: boolean } | null>("read_text", { path }).then(
+      (text) => (text ? setGot(text) : onNone()),
+      onError,
+    );
+  }, []);
+  useEffect(() => shown.current?.focus(), [got]);
+  if (!got) return null;
+  if (!got.text) return <p>This file is empty.</p>;
+  const lines = got.text.split("\n");
+  const blocks = [];
+  for (let at = 0; at < lines.length; at += BLOCK)
+    blocks.push(
+      <div key={at}>{lines.slice(at, at + BLOCK).join("\n") + (at + BLOCK < lines.length ? "\n" : "")}</div>,
+    );
+  return (
+    <>
+      <pre ref={shown} tabIndex={-1}>
+        {blocks}
+      </pre>
+      {got.cut && <p>Only the first part is shown. Open the file to see the rest.</p>}
+    </>
+  );
+}
+
+/// What is in the entry: a picture, video, sound, PDF or text; anything else its icon and what the
 /// list says of it. Give it `lookKey` as `key`, so another entry, or the same
 /// one changed on disk, starts afresh.
 function Preview({ entry }: { entry: Entry }) {
   const [failed, setFailed] = useState(false);
+  // It has a text's name and something else in it.
+  const [notText, setNotText] = useState(false);
   const how = entry.isDir ? undefined : SHOWN.get(typeOf(entry.name));
   // A file passed on the way, an arrow key held, is not asked for: large
   // pictures would hold up the window.
   const waited = usePause(how !== undefined);
-  if (how && !failed && !entry.online) {
+  if (how && !failed && !notText && !entry.online) {
     const src = `http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`;
     const onError = () => setFailed(true);
     return (
@@ -178,6 +222,7 @@ function Preview({ entry }: { entry: Entry }) {
         {waited && how === "sound" && <audio controls controlsList="nodownload" autoPlay src={src} onError={onError} />}
         {/* One that cannot be had shows the core's message in the frame. */}
         {waited && how === "pdf" && <iframe title={entry.name} src={src} />}
+        {waited && how === "text" && <Text path={entry.path} onNone={() => setNotText(true)} onError={onError} />}
         <p className="name">{entry.name}</p>
       </>
     );
@@ -231,8 +276,8 @@ function QuickLook({ entry, onArrow, onClose, onGone }: {
       className="look"
       aria-label={entry.name}
       onClose={onClose}
-      // Beside what is shown.
-      onClick={(e) => e.target === e.currentTarget && onClose()}
+      // Beside what is shown, and not the end of selecting text in it.
+      onClick={(e) => e.target === e.currentTarget && !getSelection()?.toString() && onClose()}
       onKeyDown={(e) => {
         if (e.key.startsWith("Arrow")) return onArrow(e);
         // There is nothing in it to go to: the keyboard would be lost.

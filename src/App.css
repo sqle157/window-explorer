@@ -364,6 +364,31 @@ main {
   border: 0;
 }
 
+.look pre {
+  flex: 1;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  background: Canvas;
+  font: 13px/18px Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+
+.look pre:focus {
+  outline: none;
+}
+
+/* Blocks of 100 lines, drawn only where they show. */
+.look pre > div {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 1800px;
+}
+
 .look audio {
   width: min(480px, 100%);
 }

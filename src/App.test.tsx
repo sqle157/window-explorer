@@ -81,6 +81,8 @@ let savedSessions: unknown[];
 // Paths Windows marks hidden: `list_dir` leaves them out unless asked for
 // them, and then flags them.
 let secret: string[];
+// What `read_text` finds in a file, null for no text; a file not here cannot be read.
+let texts: Record<string, { text: string; cut: boolean } | null>;
 // Paths kept online only: `list_dir` flags them.
 let online: string[];
 
@@ -127,6 +129,7 @@ beforeEach(() => {
   savedSessions = [];
   secret = [];
   online = [];
+  texts = {};
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
@@ -201,6 +204,11 @@ beforeEach(() => {
       await slow[query];
       if (!finds[query]) throw "search failed";
       return finds[query];
+    }
+    if (cmd === "read_text") {
+      await slow[`text of ${path}`];
+      if (!(path! in texts)) throw "Access is denied.";
+      return texts[path!];
     }
     if (cmd !== "list_dir") return;
     await slow[path ?? HOME];
@@ -3749,6 +3757,130 @@ test("after a click in a player the next file still leaves the keyboard with the
   expect(document.activeElement).toBe(looking());
   await user.keyboard("{ArrowDown}");
   await shows(`${HOME}\\c.jpg`);
+});
+
+/** Presses Space on `name`, a file with this text in it. */
+async function read(name: string, text: string, cut = false) {
+  texts[`${HOME}\\${name}`] = { text, cut };
+  const user = await look(name);
+  await user.keyboard(" ");
+  await waitFor(() => expect(looking()!.querySelector("pre")).toBeTruthy());
+  return user;
+}
+
+test.each(["words.txt", "App.TSX", "LICENSE", ".gitignore", "page.html"])("Space shows the text in %s, and its name", async (name) => {
+  await read(name, "Tiếng Việt\n\tsecond line\n");
+
+  expect(looking()!.querySelector("pre")!.textContent).toBe("Tiếng Việt\n\tsecond line\n");
+  expect(within(looking()!).getByText(name)).toBeTruthy();
+  expect(looking()!.textContent).not.toContain("shown");
+});
+
+test("text with markup in it shows as written", async () => {
+  const text = '<script>document.title = "ran"</script>\n<img src=x onerror=alert(1)>';
+  await read("page.html", text);
+
+  expect(looking()!.querySelector("pre")!.textContent).toBe(text);
+  expect(looking()!.querySelector("pre script, pre img")).toBeNull();
+});
+
+test("a long text shows whole and in order, blank lines too", async () => {
+  // A blank line last in a block of 100, and first in the next.
+  const text = Array.from({ length: 250 }, (_, i) => (i === 99 || i === 100 ? "" : `line ${i}`)).join("\n");
+  await read("long.log", text);
+
+  expect(looking()!.querySelector("pre")!.textContent).toBe(text);
+  expect(looking()!.querySelector("pre")!.children).toHaveLength(3);
+});
+
+test("a text cut short says so", async () => {
+  await read("long.log", "the start", true);
+  expect(looking()!.textContent).toContain("Only the first part is shown");
+});
+
+test("an empty text file says it is empty", async () => {
+  texts[`${HOME}\\a.txt`] = { text: "", cut: false };
+  const user = await look("a.txt");
+  await user.keyboard(" ");
+
+  await waitFor(() => expect(looking()!.textContent).toContain("This file is empty"));
+});
+
+test("a text name on something else shows as a type not previewed", async () => {
+  texts[`${HOME}\\film.ts`] = null;
+  const user = await look("film.ts");
+  await user.keyboard(" ");
+
+  await waitFor(() => expect(looking()!.querySelector(".about")).toBeTruthy());
+  expect(looking()!.querySelector("img")).toBeTruthy();
+  expect(looking()!.textContent).not.toContain("cannot be shown");
+});
+
+test("a text that cannot be read says it cannot be shown", async () => {
+  const user = await look("locked.txt");
+  await user.keyboard(" ");
+
+  await waitFor(() => expect(looking()!.textContent).toContain("cannot be shown"));
+});
+
+test("a text that arrives after the selection moved on is not shown", async () => {
+  let arrive = () => {};
+  slow[`text of ${HOME}\\a.txt`] = new Promise<void>((done) => (arrive = done));
+  texts[`${HOME}\\a.txt`] = { text: "late", cut: false };
+  texts[`${HOME}\\b.txt`] = { text: "wanted", cut: false };
+  const user = await look("a.txt", "b.txt");
+  await user.keyboard(" ");
+  await waitFor(() => expect(calls).toContainEqual(["read_text", `${HOME}\\a.txt`]));
+
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(looking()!.querySelector("pre")!.textContent).toBe("wanted"));
+  arrive();
+  await pause();
+
+  expect(looking()!.querySelector("pre")!.textContent).toBe("wanted");
+});
+
+test("no text is asked of a folder, a file online only or a type not listed", async () => {
+  online = [`${HOME}\\cloud.txt`];
+  const user = await look("all.zip", "cloud.txt");
+  await user.keyboard(" ");
+  await pause();
+  await user.keyboard("{ArrowDown}");
+  await pause();
+  expect(looking()!.textContent).toContain("online only");
+  await user.keyboard(" ");
+  await user.click(screen.getByText("Docs"));
+  filesList().focus();
+  await user.keyboard(" ");
+  await pause();
+
+  expect(looking()!.getAttribute("aria-label")).toBe("Docs");
+  expect(calls.filter(([cmd]) => cmd === "read_text")).toEqual([]);
+});
+
+test("the text has the keyboard, to scroll it; arrows and Space still act on the preview", async () => {
+  texts[`${HOME}\\b.txt`] = { text: "next", cut: false };
+  texts[`${HOME}\\a.txt`] = { text: "first", cut: false };
+  const user = await look("a.txt", "b.txt");
+  await user.keyboard(" ");
+  await waitFor(() => expect(document.activeElement?.tagName).toBe("PRE"));
+
+  await user.keyboard("{ArrowDown}");
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("next"));
+  await user.keyboard(" ");
+  expect(looking()).toBeNull();
+});
+
+test("letting go of the mouse beside the text after selecting in it does not close the preview", async () => {
+  await read("a.txt", "some words");
+  getSelection()!.selectAllChildren(looking()!.querySelector("pre")!);
+
+  fireEvent.click(looking()!);
+  expect(looking()).toBeTruthy();
+
+  getSelection()!.removeAllRanges();
+  fireEvent.click(looking()!);
+  expect(looking()).toBeNull();
 });
 
 test("a file of a type not previewed shows its icon, name, size and date", async () => {
