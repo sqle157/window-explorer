@@ -185,11 +185,12 @@ fn decoded(bytes: &[u8], cut: bool) -> String {
         [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
         _ => {
             let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-            let whole = match std::str::from_utf8(bytes) {
-                Err(e) if cut && e.error_len().is_none() => e.valid_up_to(),
-                _ => bytes.len(),
+            let split = |tail: &[u8]| {
+                std::str::from_utf8(tail).is_err_and(|e| e.valid_up_to() == 0 && e.error_len().is_none())
             };
-            return String::from_utf8_lossy(&bytes[..whole]).into_owned();
+            // The start of a letter, at most three bytes of its four.
+            let over = (1..=3).find(|n| cut && split(&bytes[bytes.len() - n..])).unwrap_or(0);
+            return String::from_utf8_lossy(&bytes[..bytes.len() - over]).into_owned();
         }
     };
     let mut units: Vec<u16> = bytes.chunks_exact(2).map(|pair| unit([pair[0], pair[1]])).collect();
@@ -349,6 +350,11 @@ mod tests {
         // Three bytes each, the limit falling inside one.
         let got = text_of("content-cut", "漢".repeat(TEXT / 3 + 9).as_bytes());
         assert_eq!(got, Some(("漢".repeat(TEXT / 3), true)));
+
+        // Nor is one left when a bad byte comes before it.
+        let mixed = [b"\xE9", "漢".repeat(TEXT / 3 + 9).as_bytes()].concat();
+        let (got, cut) = text_of("content-cut-mixed", &mixed).unwrap();
+        assert!(cut && got.starts_with("\u{FFFD}漢") && got.ends_with('漢'), "{:?}", got.chars().last());
 
         // Two halves each, and the mark before them puts the limit between two.
         let got = text_of("content-cut-16", &utf16(&"😀".repeat(TEXT / 4 + 9), u16::to_le_bytes));
