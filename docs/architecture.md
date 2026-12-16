@@ -1057,8 +1057,8 @@ Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`,
 
 | # | Slice | Depends on | Status |
 |---|---|---|---|
-| 1 | An archive opens as a folder | — | next |
-| 2 | Looking at and opening a file in an archive | 1 | |
+| 1 | An archive opens as a folder | — | done, see "Slice 1: an archive opens as a folder" |
+| 2 | Looking at and opening a file in an archive | 1 | next |
 | 3 | Copying out of an archive | 1 | |
 | 4 | The app stays in the tray | — | |
 | 5 | The search box on Alt+Space | 4 | |
@@ -1095,6 +1095,32 @@ Slice 1 comes first: every archive slice rests on the shell being usable from th
 - **5. The search box on Alt+Space** — a small window over any program, the keyboard in it; hits from all drives as one types; Enter opens, Ctrl+Enter shows the file in the app, Escape or a click elsewhere closes; the key taken by another program is said, not fatal.
 - **6. Win+E** — a tray menu entry that switches it on and off; on, Win+E brings the window up, starting the app if it is not running; off, Windows' Explorer is back as it was, no trace left in the registry.
 
+### Slice 1: an archive opens as a folder (2026-12-16)
+
+Enter, or a double click, on a `zip`, `7z`, `rar`, `tar`, `tgz` or `tar.gz` goes into it, in all three views; Ctrl+Enter opens it with its own program.
+
+- **The core** (`archive.rs`): `holding` finds the archive in a path, the part that is a file with such a name, and asks the disk about parts with such a name only. `list` reads one folder of it through `IShellItem`, on a thread of its own. `listing::list_dir` hands over to it and marks the listing and its entries `packed`; the page goes by that mark, not by the path.
+- **Names** that are more than one name (`..\x`, `C:x`) are not listed, whatever the shell makes of them.
+- **Read only:** every command that changes something already asks for a path that is on the disk, so the core refuses one in an archive; tests pin that. The page refuses first, in one sentence; a paste or a move into one from elsewhere gets the same from the core.
+- **Icons go by type:** the `icon` scheme also takes `type=txt` or `folder=1` and asks Windows about a made-up file (`IFileSystemBindData`). Asking for an entry's own path would open the archive once for every row.
+- **Up selects the folder just left**, for plain folders too, as Explorer does. And when the folder above is gone with the open one, the nearest one left opens, where the old list stayed up before.
+
+Timed from Rust (release build), one folder of the archive at a time:
+
+| Archive | First time | Every step after |
+|---|---|---|
+| zip, 200 files | 0.1 s | 0.05 s |
+| zip, 3,000 files | 0.4–0.8 s | 0.25 s |
+| zip, 10,000 files | 1.5 s | 0.7–0.8 s |
+| zip, 50,000 files | 7 s | not measured |
+| rar, 3,000 files; tgz, 10,000 | 0.1 s | 0.05–0.2 s |
+
+So zip got no library: of 2,817 on this machine's D: drive, the median holds 12 files and 15 hold over 3,000. The `zip` crate reads the 10,000 in about 20 ms, and would go into `archive.rs` if such zips are opened often. The window goes on working meanwhile: worst frame 15 ms while the 10,000 opened (debug build).
+
+Known limits: nothing shows that a large archive is being opened; a `7z` that is none shows one empty entry, with no error from Windows; an archive changed by another program is noticed on F5, not by itself; a folder in a zip often has no date, since the zip has none.
+
+Checked in the running app: all six endings, names with `ả`, a zip and a `rar` behind a password (the zip lists its names; a `rar` with hidden names says it is encrypted), a torn and a fake one, going elsewhere while one opens, an archive deleted while open, and a restart inside one. The archive was unchanged after every key that would change a folder.
+
 ## Deferred
 
 | Deferred | What would resolve it |
@@ -1111,7 +1137,7 @@ Slice 1 comes first: every archive slice rests on the shell being usable from th
 | Restarting a dead indexer | Needs a button, since it means a new prompt. One app instance is done (milestone 3, slice 8). |
 | Drag-and-drop, permanent delete, in-app undo, context menus | Cut from milestone 3. Drag-and-drop is the first one a daily driver will miss; it gets its own slice after the eight. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
-| A library for reading archives | Milestone 6 starts with the Windows shell. What its first slice measures decides whether zip needs one. |
+| A library for reading zip | The shell takes 0.75 s for each folder of a zip of 10,000 files. Worth it once such zips are opened often; see milestone 6, slice 1. |
 | Changing archives, search inside them | Cut from milestone 6. |
 | Starting with Windows | Cut from milestone 6: the indexer would ask for administrator rights at every sign-in. Comes with the indexer as a service. |
 | Custom copy engine | See "Expensive to reverse" 3. |
