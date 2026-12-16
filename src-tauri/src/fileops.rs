@@ -190,7 +190,10 @@ fn transfer_with(
 ) -> Result<bool, String> {
     let folder = ordinary(dest)
         .filter(|folder| folder.is_dir())
-        .ok_or_else(|| format!("Not a folder that can be pasted into: {dest}"))?;
+        .ok_or_else(|| match crate::archive::holding(Path::new(dest)) {
+            Some(_) => format!("An archive is read only: nothing can be put into {dest}"),
+            None => format!("Not a folder that can be pasted into: {dest}"),
+        })?;
     if sources.is_empty() {
         return Err("Nothing to paste".into());
     }

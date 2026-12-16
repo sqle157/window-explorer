@@ -9,7 +9,9 @@ use std::io;
 use std::path::{Component, Path};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+};
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName,
@@ -24,7 +26,11 @@ const ENDINGS: [&str; 6] = [".zip", ".7z", ".rar", ".tar", ".tgz", ".tar.gz"];
 /// archive's name. The disk is asked about parts with such a name only.
 pub fn holding(path: &Path) -> Option<&Path> {
     path.ancestors().find(|part| {
-        let name = part.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        let name = part
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
         ENDINGS.iter().any(|ending| name.ends_with(ending)) && part.is_file()
     })
 }
@@ -42,11 +48,17 @@ pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
         unsafe { CoUninitialize() };
         entries.map_err(|e| {
             // The shell's "Unspecified error" for a file that is not an archive.
-            let why = if e.code() == E_FAIL { "it is damaged, or not an archive".into() } else { e.message() };
+            let why = if e.code() == E_FAIL {
+                "it is damaged, or not an archive".into()
+            } else {
+                e.message()
+            };
             io::Error::other(format!("{} cannot be read: {why}", dir.display()))
         })
     });
-    worker.join().map_err(|_| io::Error::other("Reading the archive failed"))?
+    worker
+        .join()
+        .map_err(|_| io::Error::other("Reading the archive failed"))?
 }
 
 fn read(dir: &Path) -> windows::core::Result<Vec<Entry>> {
@@ -54,7 +66,8 @@ fn read(dir: &Path) -> windows::core::Result<Vec<Entry>> {
     // SAFETY: plain COM calls on objects created and kept on this thread;
     // every pointer passed outlives its call, and the name is freed once.
     unsafe {
-        let folder: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None)?;
+        let folder: IShellItem =
+            SHCreateItemFromParsingName(&HSTRING::from(dir.as_os_str()), None)?;
         let items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems)?;
         loop {
             let mut next = [None];
@@ -91,7 +104,11 @@ fn read(dir: &Path) -> windows::core::Result<Vec<Entry>> {
 
 /// Whether `name` is one name, and cannot lead anywhere else.
 fn plain(name: &str) -> bool {
-    !name.contains(['\\', '/', ':']) && matches!(Path::new(name).components().next(), Some(Component::Normal(_)))
+    !name.contains(['\\', '/', ':'])
+        && matches!(
+            Path::new(name).components().next(),
+            Some(Component::Normal(_))
+        )
 }
 
 #[cfg(test)]
@@ -107,7 +124,9 @@ pub(crate) mod tests {
         let (mut out, mut index) = (Vec::new(), Vec::new());
         for (name, content) in files {
             let crc = content.iter().fold(!0u32, |crc, byte| {
-                (0..8).fold(crc ^ *byte as u32, |c, _| (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg()))
+                (0..8).fold(crc ^ *byte as u32, |c, _| {
+                    (c >> 1) ^ (0xEDB8_8320 & (c & 1).wrapping_neg())
+                })
             });
             let mut about = Vec::new();
             // Needs version 2.0, names in UTF-8, stored, noon, the day.
@@ -144,14 +163,23 @@ pub(crate) mod tests {
     /// `name` in a fresh folder, a zip of two files and a folder.
     pub(crate) fn sample(test: &str, name: &str) -> PathBuf {
         let file = temp(test).join(name);
-        let files: [(&str, &[u8]); 4] =
-            [("b.txt", b"hello"), ("a.txt", b"x"), ("Phim ảnh/ghi chú.txt", b"abc"), ("Phim ảnh/deep/c.txt", b"")];
+        let files: [(&str, &[u8]); 4] = [
+            ("b.txt", b"hello"),
+            ("a.txt", b"x"),
+            ("Phim ảnh/ghi chú.txt", b"abc"),
+            ("Phim ảnh/deep/c.txt", b""),
+        ];
         fs::write(&file, zip(&files)).unwrap();
         file
     }
 
     fn names(dir: &Path) -> Vec<String> {
-        list_dir(Some(dir), false).unwrap().entries.into_iter().map(|e| e.name).collect()
+        list_dir(Some(dir), false)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
     }
 
     #[test]
@@ -163,12 +191,24 @@ pub(crate) mod tests {
         assert_eq!(listing.path, file.to_string_lossy());
         assert_eq!(listing.parent.as_deref(), file.parent().unwrap().to_str());
         assert!(listing.packed);
-        let [folder, a, b] = &listing.entries[..] else { panic!("{:?}", listing.entries) };
-        assert_eq!((folder.name.as_str(), folder.is_dir, folder.size), ("Phim ảnh", true, 0));
+        let [folder, a, b] = &listing.entries[..] else {
+            panic!("{:?}", listing.entries)
+        };
+        assert_eq!(
+            (folder.name.as_str(), folder.is_dir, folder.size),
+            ("Phim ảnh", true, 0)
+        );
         assert_eq!((a.name.as_str(), a.is_dir, a.size), ("a.txt", false, 1));
-        assert_eq!((b.name.as_str(), b.path.as_str(), b.size), ("b.txt", file.join("b.txt").to_str().unwrap(), 5));
+        assert_eq!(
+            (b.name.as_str(), b.path.as_str(), b.size),
+            ("b.txt", file.join("b.txt").to_str().unwrap(), 5)
+        );
         // Noon of the day in this machine's time zone.
-        assert!(b.modified_ms.abs_diff(1_699_963_200_000) <= 14 * 3_600_000, "{}", b.modified_ms);
+        assert!(
+            b.modified_ms.abs_diff(1_699_963_200_000) <= 14 * 3_600_000,
+            "{}",
+            b.modified_ms
+        );
         assert!(listing.entries.iter().all(|entry| entry.packed));
         assert!(!list_dir(file.parent(), false).unwrap().entries[0].packed);
     }
@@ -179,7 +219,11 @@ pub(crate) mod tests {
 
         let listing = list_dir(Some(&file.join("Phim ảnh")), false).unwrap();
 
-        let found: Vec<_> = listing.entries.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+        let found: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_dir))
+            .collect();
         assert_eq!(found, [("deep", true), ("ghi chú.txt", false)]);
         assert_eq!(listing.parent.as_deref(), file.to_str());
         assert_eq!(names(&file.join("Phim ảnh").join("deep")), ["c.txt"]);
@@ -201,7 +245,11 @@ pub(crate) mod tests {
             assert!(made.success(), "{name}");
 
             assert_eq!(names(&dir.join(name)), ["in"], "{name}");
-            assert_eq!(names(&dir.join(name).join("in")), ["sub", "one.txt"], "{name}");
+            assert_eq!(
+                names(&dir.join(name).join("in")),
+                ["sub", "one.txt"],
+                "{name}"
+            );
         }
     }
 
@@ -211,9 +259,18 @@ pub(crate) mod tests {
         let dir = file.parent().unwrap();
         let lower = PathBuf::from(file.to_str().unwrap().to_lowercase());
         assert_eq!(holding(&file), Some(file.as_path()));
-        assert_eq!(holding(&file.join("Phim ảnh").join("x")), Some(file.as_path()));
+        assert_eq!(
+            holding(&file.join("Phim ảnh").join("x")),
+            Some(file.as_path())
+        );
         assert_eq!(holding(&lower.join("b.txt")), Some(lower.as_path()));
         assert_eq!(names(&lower).len(), 3);
+        // Typed with the separator a folder may end in.
+        let typed = list_dir(Some(Path::new(&format!("{}\\", file.display()))), false).unwrap();
+        assert_eq!(
+            (typed.path.as_str(), typed.entries.len()),
+            (file.to_str().unwrap(), 3)
+        );
 
         // A folder with an archive's name is a folder.
         fs::create_dir(dir.join("b.zip")).unwrap();
@@ -238,7 +295,14 @@ pub(crate) mod tests {
 
         let listing = list_dir(Some(&dir.join("a.zip")), false).unwrap();
 
-        assert_eq!(listing.entries.iter().map(|e| (e.name.as_str(), e.is_dir)).collect::<Vec<_>>(), [("inner.zip", false)]);
+        assert_eq!(
+            listing
+                .entries
+                .iter()
+                .map(|e| (e.name.as_str(), e.is_dir))
+                .collect::<Vec<_>>(),
+            [("inner.zip", false)]
+        );
     }
 
     #[test]
@@ -246,8 +310,13 @@ pub(crate) mod tests {
         let dir = temp("unreadable");
         fs::write(dir.join("fake.zip"), "hello").unwrap();
 
-        let failure = list_dir(Some(&dir.join("fake.zip")), false).unwrap_err().to_string();
-        assert!(failure.contains("cannot be read") && failure.contains("fake.zip"), "{failure}");
+        let failure = list_dir(Some(&dir.join("fake.zip")), false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            failure.contains("cannot be read") && failure.contains("fake.zip"),
+            "{failure}"
+        );
 
         assert!(list_dir(Some(&dir.join("gone.zip")), false).is_err());
         let file = sample("unreadable-folder", "a.zip");
@@ -257,12 +326,40 @@ pub(crate) mod tests {
     #[test]
     fn names_that_lead_out_of_the_archive_are_not_listed() {
         let dir = temp("slip");
-        let files = ["ok.txt", "../up.txt", "C:/Windows/abs.txt", "x:y.txt"].map(|name| (name, &b"x"[..]));
+        let files =
+            ["ok.txt", "../up.txt", "C:/Windows/abs.txt", "x:y.txt"].map(|name| (name, &b"x"[..]));
         fs::write(dir.join("a.zip"), zip(&files)).unwrap();
         assert_eq!(names(&dir.join("a.zip")), ["ok.txt"]);
 
-        // And whatever the shell makes of other formats.
-        for name in ["", ".", "..", r"..\x", r"a\b", "a/b", "C:", "C:x", "x:y", r"\x"] {
+        // The shell leaves them out of a tar as well: `plain` stands behind it.
+        let mut tar = Vec::new();
+        for name in ["ok.txt", "../up.txt", "x:y.txt", "a/../../up.txt"] {
+            let mut head = [0u8; 512];
+            head[..name.len()].copy_from_slice(name.as_bytes());
+            head[100..107].copy_from_slice(b"0000644");
+            head[124..135].copy_from_slice(b"00000000001");
+            head[136..147].copy_from_slice(b"14524663400");
+            head[148..156].fill(b' ');
+            head[156] = b'0';
+            head[257..265].copy_from_slice(b"ustar\x0000");
+            let sum: u32 = head.iter().map(|byte| *byte as u32).sum();
+            head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            tar.extend(head);
+            tar.push(b'x');
+            tar.extend([0; 511]);
+        }
+        tar.extend([0; 1024]);
+        fs::write(dir.join("a.tar"), tar).unwrap();
+        let listed = names(&dir.join("a.tar"));
+        assert!(
+            listed.contains(&"ok.txt".into()) && listed.iter().all(|name| plain(name)),
+            "{listed:?}"
+        );
+
+        // And whatever it makes of other formats.
+        for name in [
+            "", ".", "..", r"..\x", r"a\b", "a/b", "C:", "C:x", "x:y", r"\x",
+        ] {
             assert!(!plain(name), "{name:?}");
         }
         assert!(plain("a b.txt") && plain(".gitignore") && plain("ảnh"));
@@ -283,8 +380,12 @@ pub(crate) mod tests {
         assert!(fileops::rename(0, entry, "c.txt").is_err());
         for dest in [file.to_str().unwrap(), folder] {
             assert!(fileops::new_folder(0, dest).is_err(), "{dest}");
-            assert!(fileops::transfer(0, &[other.clone()], dest, false).is_err(), "{dest}");
-            assert!(fileops::transfer(0, &[other.clone()], dest, true).is_err(), "{dest}");
+            let refused = fileops::transfer(0, &[other.clone()], dest, false).unwrap_err();
+            assert!(refused.contains("read only"), "{refused}");
+            assert!(
+                fileops::transfer(0, &[other.clone()], dest, true).is_err(),
+                "{dest}"
+            );
         }
 
         assert_eq!(fs::read(&file).unwrap(), before);

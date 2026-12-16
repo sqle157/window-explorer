@@ -4742,3 +4742,26 @@ test("when the open folder and the one above it are gone, the nearest one left o
   await waitFor(() => expect(address()).toBe(HOME));
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+test("a folder that no longer lists says so while the one above it is slow to answer", async () => {
+  const user = await inZip();
+  let answer = () => {};
+  slow[HOME] = new Promise((done) => (answer = done));
+
+  gone = [ZIP];
+  await user.keyboard("{F5}");
+
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("cannot find the path"));
+  answer();
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a path into an archive can be typed", async () => {
+  const user = await look("a.zip");
+  await user.clear(screen.getByLabelText("Address"));
+
+  await user.type(screen.getByLabelText("Address"), `${ZIP}\\in{Enter}`);
+
+  expect(await screen.findByText("c.txt")).toBeTruthy();
+});

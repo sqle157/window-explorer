@@ -897,13 +897,14 @@ function Tab({
       // above it that opens takes its place, without a way Back to what is not
       // there. A preview was of something in it.
       setLooking(false);
+      // Said at once: a share that went away answers for none of them, slowly.
+      setError(String(e));
       (async () => {
         for (let path = open.parent; path; path = above(path)) {
           const mine = latest.current + 1;
           // Stops, too, when another folder was asked for meanwhile.
           if ((await go(path, false, true)) || latest.current !== mine) return;
         }
-        setError(String(e));
       })();
       return false;
     }

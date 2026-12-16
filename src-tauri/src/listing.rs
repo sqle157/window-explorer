@@ -94,7 +94,8 @@ pub(crate) fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
 // over a Tauri channel if it stops being.
 pub fn list_dir(dir: Option<&Path>, show_hidden: bool) -> std::io::Result<Listing> {
     let dir = match dir {
-        Some(d) => resolve(d)?,
+        // Without the separator it may end in: `a.zip\` names no file.
+        Some(d) => resolve(d)?.components().collect(),
         None => std::env::home_dir().ok_or(std::io::ErrorKind::NotFound)?,
     };
     let packed = archive::holding(&dir).is_some();
