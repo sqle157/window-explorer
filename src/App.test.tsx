@@ -4729,3 +4729,16 @@ test("a tab in an archive is saved and comes back in it", async () => {
   start();
   await waitFor(() => expect(address()).toBe(HOME));
 });
+
+test("when the open folder and the one above it are gone, the nearest one left opens", async () => {
+  const user = await inZip();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(address()).toBe(`${ZIP}\\in`));
+
+  gone = [ZIP, `${ZIP}\\in`];
+  outside = [`${HOME}\\x.txt`];
+  await user.keyboard("{F5}");
+
+  await waitFor(() => expect(address()).toBe(HOME));
+  expect(screen.queryByRole("alert")).toBeNull();
+});

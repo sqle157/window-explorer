@@ -893,12 +893,18 @@ function Tab({
       return true;
     } catch (e) {
       if (before !== latest.current) return false;
-      // The open folder no longer lists: removed or renamed. Its parent takes
-      // its place, without a way Back to what is not there. A preview was of
-      // something in it.
+      // The open folder no longer lists: removed or renamed. The nearest one
+      // above it that opens takes its place, without a way Back to what is not
+      // there. A preview was of something in it.
       setLooking(false);
-      if (open.parent) go(open.parent, false);
-      else setError(String(e));
+      (async () => {
+        for (let path = open.parent; path; path = above(path)) {
+          const mine = latest.current + 1;
+          // Stops, too, when another folder was asked for meanwhile.
+          if ((await go(path, false, true)) || latest.current !== mine) return;
+        }
+        setError(String(e));
+      })();
       return false;
     }
   }
