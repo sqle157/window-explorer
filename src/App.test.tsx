@@ -3499,6 +3499,8 @@ const lookedAt = () => {
   return asked.length ? asked[0].searchParams.get("path") : null;
 };
 
+const shows = (path: string) => waitFor(() => expect(lookedAt()).toBe(path));
+
 /** The home folder with `names` in it, the first one selected and the list with the keyboard. */
 async function look(...names: string[]) {
   outside = names.map((name) => `${HOME}\\${name}`);
@@ -3516,7 +3518,7 @@ test("Space shows the selected picture over the window", async () => {
   await user.keyboard(" ");
 
   expect(screen.getByRole("dialog", { name: "sea & sun.jpg" })).toBeTruthy();
-  expect(lookedAt()).toBe(`${HOME}\\sea & sun.jpg`);
+  await shows(`${HOME}\\sea & sun.jpg`);
   expect(new URL(looking()!.querySelector("img")!.src).searchParams.get("v")).toBe("1700000000000");
   expect(within(looking()!).getByText("sea & sun.jpg")).toBeTruthy();
 });
@@ -3524,7 +3526,7 @@ test("Space shows the selected picture over the window", async () => {
 test.each([" ", "{Escape}"])("the key '%s' closes the preview and gives the list the keyboard", async (key) => {
   const user = await look("a.jpg", "b.png");
   await user.keyboard("{ArrowDown} ");
-  expect(lookedAt()).toBe(`${HOME}\\b.png`);
+  await shows(`${HOME}\\b.png`);
 
   await user.keyboard(key);
 
@@ -3554,12 +3556,34 @@ test("the arrow keys move the selection and the preview follows", async () => {
   await user.keyboard(" ");
 
   await user.keyboard("{ArrowDown}");
-  expect(lookedAt()).toBe(`${HOME}\\b.png`);
+  await shows(`${HOME}\\b.png`);
   expect(picked()).toEqual(["b.png"]);
   await user.keyboard("{ArrowDown}{ArrowDown}");
   expect(screen.getByRole("dialog", { name: "Docs" })).toBeTruthy();
   await user.keyboard("{ArrowUp}");
-  expect(lookedAt()).toBe(`${HOME}\\c.gif`);
+  await shows(`${HOME}\\c.gif`);
+});
+
+test("files passed on the way are not asked for", async () => {
+  const user = await look("a.jpg", "b.png", "c.gif", "d.bmp");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\a.jpg`);
+  const asked = new Set<string>();
+  const watcher = new MutationObserver(() => {
+    const path = lookedAt();
+    if (path) asked.add(baseName(path));
+  });
+  watcher.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+
+  // As a held key repeats.
+  for (let i = 0; i < 3; i++) {
+    fireEvent.keyDown(looking()!, { key: "ArrowDown", repeat: i > 0 });
+    await new Promise((done) => setTimeout(done, 30));
+  }
+
+  await shows(`${HOME}\\d.bmp`);
+  watcher.disconnect();
+  expect([...asked]).toEqual(["d.bmp"]);
 });
 
 test("in the grid the arrow keys move the preview by cell and by row", async () => {
@@ -3569,9 +3593,9 @@ test("in the grid the arrow keys move the preview by cell and by row", async () 
   await user.keyboard(" ");
 
   await user.keyboard("{ArrowRight}");
-  expect(lookedAt()).toBe(`${HOME}\\b.jpg`);
+  await shows(`${HOME}\\b.jpg`);
   await user.keyboard("{ArrowDown}");
-  expect(lookedAt()).toBe(`${HOME}\\f.jpg`);
+  await shows(`${HOME}\\f.jpg`);
   expect(gridPicked()).toEqual(["f.jpg"]);
 });
 
@@ -3588,7 +3612,7 @@ test("while the preview is open no other key acts on files, tabs or views", asyn
   expect(tabNames()).toHaveLength(1);
   expect(rightPane()).toBeNull();
   expect(asGrid()).toBe(false);
-  expect(lookedAt()).toBe(`${HOME}\\a.jpg`);
+  await shows(`${HOME}\\a.jpg`);
 });
 
 test("F5 lists the folder again while the preview is open", async () => {
@@ -3599,7 +3623,7 @@ test("F5 lists the folder again while the preview is open", async () => {
   await user.keyboard("{F5}");
 
   await waitFor(() => expect(listings()).toBe(so + 1));
-  expect(lookedAt()).toBe(`${HOME}\\a.jpg`);
+  await shows(`${HOME}\\a.jpg`);
 });
 
 test("Space types a space in the rename, address and search fields", async () => {
@@ -3622,6 +3646,7 @@ test("a file of a type not previewed shows its icon, name, size and date", async
 
   await user.keyboard(" ");
 
+  await pause();
   expect(lookedAt()).toBeNull();
   const img = looking()!.querySelector("img")!;
   expect(new URL(img.src).host).toBe("icon.localhost");
@@ -3640,6 +3665,7 @@ test("a folder shows its icon and name, and no size", async () => {
 
   await user.keyboard(" ");
 
+  await pause();
   expect(lookedAt()).toBeNull();
   expect(new URL(looking()!.querySelector("img")!.src).searchParams.get("path")).toBe(`${HOME}\\Docs`);
   expect(looking()!.textContent).toBe("Docs");
@@ -3649,12 +3675,13 @@ test("a picture that fails to load says so, and the next one is tried", async ()
   const user = await look("torn.jpg", "b.png");
   await user.keyboard(" ");
 
+  await shows(`${HOME}\\torn.jpg`);
   fireEvent.error(looking()!.querySelector("img")!);
 
   expect(lookedAt()).toBeNull();
   expect(looking()!.textContent).toContain("cannot be shown");
   await user.keyboard("{ArrowDown}");
-  expect(lookedAt()).toBe(`${HOME}\\b.png`);
+  await shows(`${HOME}\\b.png`);
   expect(looking()!.textContent).not.toContain("cannot be shown");
 });
 
@@ -3663,6 +3690,7 @@ test("a picture changed on disk is shown anew", async () => {
   changed[path] = 1000;
   const user = await look("a.jpg");
   await user.keyboard(" ");
+  await shows(`${HOME}\\a.jpg`);
   fireEvent.error(looking()!.querySelector("img")!);
   expect(lookedAt()).toBeNull();
 
@@ -3678,6 +3706,7 @@ test("a file kept online only is not asked for, and the preview says why", async
 
   await user.keyboard(" ");
 
+  await pause();
   expect(lookedAt()).toBeNull();
   expect(looking()!.textContent).toContain("online only");
 });
@@ -3715,6 +3744,7 @@ test("a click beside the picture closes the preview, one on it does not", async 
   const user = await look("a.jpg");
   await user.keyboard(" ");
 
+  await shows(`${HOME}\\a.jpg`);
   await user.click(looking()!.querySelector("img")!);
   expect(looking()).toBeTruthy();
   await user.click(looking()!);

@@ -101,18 +101,23 @@ function iconFailed(e: React.SyntheticEvent<HTMLImageElement>) {
   e.currentTarget.src = PLAIN_ICON;
 }
 
-/// A grid cell's picture: the entry's icon, then its thumbnail where it has
-/// one. Give it the entry's path as `key`, so another entry starts afresh.
-function Picture({ entry }: { entry: Entry }) {
-  const thumb = thumbOf(entry);
-  const wanted = thumb !== null;
+/// True once `wanted` has held for THUMB_PAUSE.
+function usePause(wanted: boolean) {
   const [waited, setWaited] = useState(false);
-  const [, redraw] = useState(0);
   useEffect(() => {
     if (!wanted) return;
     const pause = setTimeout(() => setWaited(true), THUMB_PAUSE);
     return () => clearTimeout(pause);
   }, [wanted]);
+  return waited;
+}
+
+/// A grid cell's picture: the entry's icon, then its thumbnail where it has
+/// one. Give it the entry's path as `key`, so another entry starts afresh.
+function Picture({ entry }: { entry: Entry }) {
+  const thumb = thumbOf(entry);
+  const waited = usePause(thumb !== null);
+  const [, redraw] = useState(0);
   return (
     <img
       className="icon"
@@ -151,16 +156,21 @@ const icon = (entry: Entry, side: number) => (
 function Preview({ entry }: { entry: Entry }) {
   const [failed, setFailed] = useState(false);
   const picture = !entry.isDir && SHOWN.has(typeOf(entry.name));
+  // A picture passed on the way, an arrow key held, is not asked for: large
+  // ones would hold up the window.
+  const waited = usePause(picture);
   if (picture && !failed && !entry.online)
     return (
       <>
-        <img
-          className="whole"
-          alt=""
-          draggable={false}
-          src={`http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`}
-          onError={() => setFailed(true)}
-        />
+        {waited && (
+          <img
+            className="whole"
+            alt=""
+            draggable={false}
+            src={`http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`}
+            onError={() => setFailed(true)}
+          />
+        )}
         <p className="name">{entry.name}</p>
       </>
     );
