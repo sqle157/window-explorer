@@ -1058,8 +1058,8 @@ Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`,
 | # | Slice | Depends on | Status |
 |---|---|---|---|
 | 1 | An archive opens as a folder | — | done, see "Slice 1: an archive opens as a folder" |
-| 2 | Looking at and opening a file in an archive | 1 | next |
-| 3 | Copying out of an archive | 1 | |
+| 2 | Looking at and opening a file in an archive | 1 | done, see "Slice 2: looking at and opening a file in an archive" |
+| 3 | Copying out of an archive | 1 | next |
 | 4 | The app stays in the tray | — | |
 | 5 | The search box on Alt+Space | 4 | |
 | 6 | Win+E | 4 | |
@@ -1120,6 +1120,32 @@ So zip got no library: of 2,817 on this machine's D: drive, the median holds 12 
 Known limits: nothing shows that a large archive is being opened; a `7z` that is none shows one empty entry, with no error from Windows; an archive changed by another program is noticed on F5, not by itself; a folder in a zip often has no date, since the zip has none.
 
 Checked in the running app: all six endings, names with `ả`, a zip and a `rar` behind a password (the zip lists its names; a `rar` with hidden names says it is encrypted), a torn and a fake one, going elsewhere while one opens, an archive deleted while open, and a restart inside one. The archive was unchanged after every key that would change a folder.
+
+### Slice 2: looking at and opening a file in an archive (2026-12-16)
+
+Space, the preview pane and Enter work on a file in an archive, from a copy in `%LOCALAPPDATA%\dev.local.explorer\unpacked\<number>\`.
+
+- **The copy** (`unpack.rs`, `archive::copy_out`) is made by the shell's own copy, which works for every format and takes the mark of a downloaded file along. Reading a file as a stream, without a copy, worked for zip only.
+- **Previews** are limited to 50 MB to unpack: of the file itself, and in the formats other than zip of the whole archive too, since they are unpacked from the start up to the file. Both, because a 200 KB `tgz` can hold 200 MB of zeros (found in review); a zip that lies about a size is refused by Windows. They are made one at a time, and of those waiting only the newest. The last eight copies are kept and serve again.
+- **Enter has no limit.** Windows shows its progress, which can be cancelled, and asks for a password where it can: a zip's classic encryption. For the newer kind (AES, and any `7z` or `rar`) it only has an "Unspecified error", so its error window is off and the app says what it may be, and that Ctrl+Enter opens the archive in its own program.
+- **Copies are write-protected**, so that a program asks where to save instead of saving into a file about to go. They go when the app quits, and at the next start if it was ended; one that a program holds waits for the start after.
+- **Only plain files.** A `tar` can hold a link posing as a file, to any file there is. Windows makes the link where it is allowed to, and the app would then have shown, opened or write-protected the file it leads to. Found by a test; refused since.
+
+Timed from Rust (release build), one file copied out:
+
+| | Time |
+|---|---|
+| Small file: zip of 200 files, `tgz`, small `7z` or `rar` | 0.1 s |
+| Small file: zip of 3,000 / 10,000 files | 0.6 / 1.3 s |
+| 20 / 100 / 400 MB from a 290 MB zip | 0.3 / 1.2 / 4.7 s |
+| Any file of a 273 MB `rar` packed as one piece | 3–7 s |
+| First / last file of a 277 MB `7z` | 0.1 / 17 s |
+
+Trade-off: with the preview pane open, the first file of an archive is unpacked as soon as the archive is entered, if its type has a preview.
+
+Checked in the running app: picture, video, sound, PDF, code and text out of a zip, `rar`, `7z` and `tgz`; a file over the limit; both kinds of password; Down held through 50 pictures (worst frame 15 ms); a text opened in the editor; a slow one cancelled; the copies gone after a normal quit and after an end by force. Not tried: starting a program from an archive.
+
+For slice 3: pasting from a `tar` can bring links along in the same way.
 
 ## Deferred
 
