@@ -3,16 +3,22 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use windows::Win32::Foundation::SIZE;
+use windows::Win32::Foundation::{E_NOTIMPL, SIZE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW,
 };
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, WIN32_FIND_DATAW,
 };
-use windows::core::HSTRING;
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize, CreateBindCtx,
+};
+use windows::Win32::UI::Shell::{
+    IFileSystemBindData, IFileSystemBindData_Impl, IShellItemImageFactory,
+    SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, STR_FILE_SYS_BIND_DATA,
+};
+use windows::core::{HSTRING, Interface, implement};
 
 /// The sizes served, in pixels: a row's icon and a grid cell's picture, and
 /// each of them on a scaled display.
@@ -23,6 +29,10 @@ pub const SIZES: [u32; 5] = [16, 32, 48, 96, 192];
 /// `icon://localhost/?path=…&size=…` with `&thumb=1` for a thumbnail. None
 /// unless the path is a full, plain one and the size is one of `SIZES`: the
 /// scheme serves nothing else. Other parts of the address are ignored.
+///
+/// With `type=txt` or `folder=1` instead of a path, the icon files of that
+/// type, or folders, have: for an entry that is not on the disk. The path is
+/// then `*.txt` or `*\`, which no file has.
 pub fn asked(address: &str) -> Option<(String, u32, bool)> {
     let address = tauri::Url::parse(address).ok()?;
     let part = |name: &str| {
@@ -31,11 +41,19 @@ pub fn asked(address: &str) -> Option<(String, u32, bool)> {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.into_owned())
     };
-    let path = part("path")?;
     let size = part("size")?
         .parse()
         .ok()
         .filter(|size| SIZES.contains(size))?;
+    let path = match (part("folder"), part("type")) {
+        (Some(_), _) => return Some((r"*\".into(), size, false)),
+        (_, Some(kind)) => {
+            let name = if kind.is_empty() { "x".into() } else { format!("x.{kind}") };
+            crate::fileops::named(&name).ok().filter(|_| !kind.contains('.'))?;
+            return Some((name.replacen('x', "*", 1), size, false));
+        }
+        _ => part("path")?,
+    };
     crate::fileops::ordinary(&path)?;
     Some((path, size, part("thumb").as_deref() == Some("1")))
 }
@@ -128,19 +146,50 @@ pub fn png(width: u32, height: u32, shell: &[u8], thumbnail: bool) -> Result<Vec
     Ok(file)
 }
 
+/// A file of the type `kind` (`.txt`), or a folder if that is `\`, that the
+/// shell takes to be there without looking.
+fn made_up<T: Interface>(kind: &str) -> windows::core::Result<T> {
+    #[implement(IFileSystemBindData)]
+    struct Told(WIN32_FIND_DATAW);
+    impl IFileSystemBindData_Impl for Told_Impl {
+        fn SetFindData(&self, _: *const WIN32_FIND_DATAW) -> windows::core::Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn GetFindData(&self, found: *mut WIN32_FIND_DATAW) -> windows::core::Result<()> {
+            // SAFETY: the shell passes a place for it.
+            unsafe { *found = self.0 };
+            Ok(())
+        }
+    }
+    let attributes = if kind == r"\" { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let told: IFileSystemBindData =
+        Told(WIN32_FIND_DATAW { dwFileAttributes: attributes.0, ..Default::default() }).into();
+    let path = format!(r"C:\x{}", kind.trim_end_matches('\\'));
+    // SAFETY: plain COM calls; every pointer passed outlives its call.
+    unsafe {
+        let context = CreateBindCtx(0)?;
+        context.RegisterObjectParam(STR_FILE_SYS_BIND_DATA, &told)?;
+        SHCreateItemFromParsingName(&HSTRING::from(path), &context)
+    }
+}
+
 /// The picture Windows shows for the file or folder at `path`, as a PNG: its
 /// icon, `size` pixels square, or with `thumbnail` a picture of what is in
 /// it, fitted within `size` pixels, and the icon where Windows has none.
 /// Asks the shell, which may read the file and, for a thumbnail, runs the
-/// handler Windows has for its type: call it off the main thread.
+/// handler Windows has for its type: call it off the main thread. A `path`
+/// with `*` for a name is a type's, as `asked` gives it.
 pub fn shell(path: &str, size: u32, thumbnail: bool) -> Result<Vec<u8>, String> {
     // SAFETY: balanced by the `CoUninitialize` below when it succeeded. A
     // thread already set up another way is used as it is.
     let ours = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     // In a closure so every COM object is released before COM is.
     let picture = (|| unsafe {
-        let item: IShellItemImageFactory =
-            SHCreateItemFromParsingName(&HSTRING::from(path), None).map_err(|e| e.message())?;
+        let item: IShellItemImageFactory = match path.strip_prefix('*') {
+            None => SHCreateItemFromParsingName(&HSTRING::from(path), None),
+            Some(kind) => made_up(kind),
+        }
+        .map_err(|e| e.message())?;
         let side = size as i32;
         let image = |which| item.GetImage(SIZE { cx: side, cy: side }, which);
         // Asked for apart, not as "whichever there is": the two come with
@@ -262,6 +311,35 @@ mod tests {
             let address = format!("icon://localhost/?path=C%3A%5Ca.txt&size={size}");
             assert_eq!(asked(&address), Some(("C:\\a.txt".into(), size, false)));
         }
+    }
+
+    #[test]
+    fn an_address_may_name_a_type_or_a_folder_instead_of_a_path() {
+        let asked = |what: &str| asked(&format!("http://icon.localhost/?{what}&size=16"));
+
+        assert_eq!(asked("type=txt"), Some(("*.txt".into(), 16, false)));
+        assert_eq!(asked("type="), Some(("*".into(), 16, false)));
+        assert_eq!(asked("folder=1"), Some(("*\\".into(), 16, false)));
+        // Never a thumbnail: there is nothing in it.
+        assert_eq!(asked("type=jpg&thumb=1"), Some(("*.jpg".into(), 16, false)));
+        for kind in ["a%5Cb", "%2F", "x%3Ay", "..", "txt.", "a%22", "a%00"] {
+            assert_eq!(asked(&format!("type={kind}")), None, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_type_has_the_icon_of_its_files_and_a_folder_its_own() {
+        let dir = crate::listing::tests::temp("icon-types");
+        std::fs::write(dir.join("a.txt"), "").unwrap();
+        std::fs::write(dir.join("b.html"), "").unwrap();
+        std::fs::create_dir(dir.join("c")).unwrap();
+        let of = |name: &str| shell(dir.join(name).to_str().unwrap(), 48, false).unwrap();
+
+        assert_eq!(shell("*.txt", 48, false).unwrap(), of("a.txt"));
+        assert_eq!(shell("*.html", 48, false).unwrap(), of("b.html"));
+        assert_eq!(shell("*\\", 48, false).unwrap(), of("c"));
+        assert_ne!(of("a.txt"), of("b.html"));
+        assert!(shell("*", 48, false).is_ok());
     }
 
     #[test]
