@@ -51,8 +51,8 @@ impl Unpacked {
     }
 
     /// A copy of the file at `path`, in an archive, for a preview. Refused if
-    /// it would take long, or once a later one is asked for. Windows asks
-    /// and shows nothing. The copies of the latest few serve again.
+    /// it would take long, or once a later one is asked for. Windows shows
+    /// nothing meanwhile. The copies of the latest few serve again.
     pub fn preview(&self, path: &str) -> Result<PathBuf, String> {
         let superseded = search::turn(self.newest.clone());
         let (file, archive) = packed(path)?;
@@ -73,7 +73,7 @@ impl Unpacked {
         }
         let copy = self
             .copy(file, |to| archive::copy_out(file, to, Some(self.limit), 0))?
-            .ok_or("This file cannot be read from the archive. It may be behind a password.")?;
+            .ok_or("Cancelled")?;
         kept.push_back((source, copy.clone()));
         if kept.len() > KEPT
             && let Some((_, oldest)) = kept.pop_front()
@@ -84,8 +84,8 @@ impl Unpacked {
     }
 
     /// A copy of the file at `path`, in an archive, to be opened. Windows may
-    /// show its progress and ask for a password, for the window `owner`.
-    /// None: cancelled there.
+    /// show its progress, and ask for a password where it can (a zip's classic
+    /// kind), for the window `owner`. None: cancelled there.
     pub fn open(&self, owner: isize, path: &str) -> Result<Option<PathBuf>, String> {
         let (file, _) = packed(path)?;
         self.copy(file, |to| archive::copy_out(file, to, None, owner))
@@ -381,19 +381,49 @@ mod tests {
     }
 
     #[test]
+    fn a_file_behind_a_password_says_so_in_a_preview() {
+        let dir = temp("unpack-locked");
+        let mut locked = zip(&[("a.txt", &[7; 40])]);
+        // The flag for it, where the file is and in the index.
+        let index = locked
+            .windows(4)
+            .position(|four| four == b"PK\x01\x02")
+            .unwrap();
+        locked[6] |= 1;
+        locked[index + 8] |= 1;
+        fs::write(dir.join("a.zip"), locked).unwrap();
+        let unpacked = beside(&dir.join("x"));
+        let path = text(&dir.join("a.zip").join("a.txt"));
+
+        let shown = unpacked.preview(&path).unwrap_err();
+        // Not `open`: Windows would ask for the password, on the screen.
+
+        assert!(shown.contains("password"), "{shown}");
+        assert_eq!(copies(&unpacked), [""; 0]);
+    }
+
+    #[test]
     fn a_link_in_an_archive_leads_nowhere() {
         let dir = temp("unpack-link");
         fs::write(dir.join("secret.txt"), "secret").unwrap();
         let target = text(&dir.join("secret.txt")).replace('\\', "/");
-        let entries = [("ok.txt", None), ("link.txt", Some(&target[..])), ("up.txt", Some("../../secret.txt"))];
+        let entries = [
+            ("ok.txt", None),
+            ("link.txt", Some(&target[..])),
+            ("up.txt", Some("../../secret.txt")),
+        ];
         fs::write(dir.join("a.tar"), tar(&entries)).unwrap();
         let unpacked = beside(&dir.join("x"));
-        assert!(unpacked.preview(&text(&dir.join("a.tar").join("ok.txt"))).is_ok());
+        assert!(
+            unpacked
+                .preview(&text(&dir.join("a.tar").join("ok.txt")))
+                .is_ok()
+        );
 
         for name in ["link.txt", "up.txt"] {
-            // Not `open`, which goes the same way but may put up a dialog.
             let path = text(&dir.join("a.tar").join(name));
             assert!(unpacked.preview(&path).is_err(), "{name}");
+            assert!(unpacked.open(0, &path).is_err(), "{name}");
         }
 
         assert_eq!(copies(&unpacked), ["ok.txt"]);

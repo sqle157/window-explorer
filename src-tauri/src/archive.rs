@@ -7,7 +7,7 @@
 use crate::listing::Entry;
 use std::io;
 use std::path::{Component, Path};
-use windows::Win32::Foundation::{E_FAIL, HWND};
+use windows::Win32::Foundation::{E_FAIL, ERROR_CANCELLED, HWND};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -15,9 +15,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-    FileOperation, IEnumShellItems, IFileOperation, IShellItem, IShellItem2,
-    SHCreateItemFromParsingName, SIGDN_PARENTRELATIVEPARSING,
+    BHID_EnumItems, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION,
+    FOF_NOERRORUI, FOF_SILENT, FileOperation, IEnumShellItems, IFileOperation, IShellItem,
+    IShellItem2, SHCreateItemFromParsingName, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -72,8 +72,9 @@ fn on_shell<T: Send + 'static>(
 }
 
 /// Copies `file`, in an archive, into the folder `to`. With a `limit` on the
-/// bytes to unpack for it, the shell asks and shows nothing; without one it
-/// may, for the window `owner`. `Ok(false)`: cancelled, or it could not ask.
+/// bytes to unpack for it, the shell shows nothing; without one it may show
+/// its progress and ask for a password, for the window `owner`. `Ok(false)`:
+/// cancelled there.
 pub fn copy_out(file: &Path, to: &Path, limit: Option<u64>, owner: isize) -> Result<bool, String> {
     // The other formats are unpacked from the start up to the file.
     let whole = holding(file)
@@ -102,19 +103,26 @@ pub fn copy_out(file: &Path, to: &Path, limit: Option<u64>, owner: isize) -> Res
                 ));
             }
             let shell: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-            let quiet = FOF_SILENT | FOF_NOERRORUI;
-            shell.SetOperationFlags(
-                FOF_NOCONFIRMATION | limit.map_or(FILEOPERATION_FLAGS(0), |_| quiet),
-            )?;
+            // Errors are said here: Windows' own window has no words for them.
+            let quiet = limit.map_or(FILEOPERATION_FLAGS(0), |_| FOF_SILENT);
+            shell.SetOperationFlags(FOF_NOCONFIRMATION | FOF_NOERRORUI | quiet)?;
             if owner != 0 {
                 shell.SetOwnerWindow(HWND(owner as _))?;
             }
             let to: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(to.as_os_str()), None)?;
             shell.CopyItem(&item, &to, None, None)?;
             let performed = shell.PerformOperations();
-            // Cancelled, which can show up as an error above as well.
-            if shell.GetAnyOperationsAborted()?.as_bool() {
-                return Ok(Ok(false));
+            let aborted = shell.GetAnyOperationsAborted()?.as_bool();
+            let cancelled = [COPYENGINE_E_USER_CANCELLED, ERROR_CANCELLED.to_hresult()];
+            match performed {
+                Err(e) if cancelled.contains(&e.code()) => return Ok(Ok(false)),
+                _ if aborted => {
+                    return Ok(Err(
+                        "This file cannot be read from the archive. It may be behind a \
+                         password: Ctrl+Enter on the archive opens it with its own program.",
+                    ));
+                }
+                _ => {}
             }
             performed.map(|()| Ok(true))
         }
@@ -228,7 +236,11 @@ pub(crate) mod tests {
             let mut head = [0u8; 512];
             head[..name.len()].copy_from_slice(name.as_bytes());
             head[100..107].copy_from_slice(b"0000644");
-            head[124..135].copy_from_slice(if link.is_some() { b"00000000000" } else { b"00000000001" });
+            head[124..135].copy_from_slice(if link.is_some() {
+                b"00000000000"
+            } else {
+                b"00000000001"
+            });
             head[136..147].copy_from_slice(b"14524663400");
             head[148..156].fill(b' ');
             head[156] = if link.is_some() { b'2' } else { b'0' };
@@ -419,7 +431,8 @@ pub(crate) mod tests {
         assert_eq!(names(&dir.join("a.zip")), ["ok.txt"]);
 
         // The shell leaves them out of a tar as well: `plain` stands behind it.
-        let tar = tar(&["ok.txt", "../up.txt", "x:y.txt", "a/../../up.txt"].map(|name| (name, None)));
+        let tar =
+            tar(&["ok.txt", "../up.txt", "x:y.txt", "a/../../up.txt"].map(|name| (name, None)));
         fs::write(dir.join("a.tar"), tar).unwrap();
         let listed = names(&dir.join("a.tar"));
         assert!(
