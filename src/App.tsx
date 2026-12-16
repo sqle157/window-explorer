@@ -174,8 +174,8 @@ function Preview({ entry }: { entry: Entry }) {
       <>
         {how === "sound" && icon(entry, PICTURE)}
         {waited && how === "picture" && <img className="whole" alt="" draggable={false} src={src} onError={onError} />}
-        {waited && how === "video" && <video className="whole" controls autoPlay src={src} onError={onError} />}
-        {waited && how === "sound" && <audio controls autoPlay src={src} onError={onError} />}
+        {waited && how === "video" && <video className="whole" controls controlsList="nodownload" autoPlay src={src} onError={onError} />}
+        {waited && how === "sound" && <audio controls controlsList="nodownload" autoPlay src={src} onError={onError} />}
         {/* One that cannot be had shows the core's message in the frame. */}
         {waited && how === "pdf" && <iframe title={entry.name} src={src} />}
         <p className="name">{entry.name}</p>

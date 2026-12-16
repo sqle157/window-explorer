@@ -3648,6 +3648,8 @@ test("Space plays the selected video, with its controls", async () => {
   await shows(`${HOME}\\film.mp4`);
   const video = looking()!.querySelector("video")!;
   expect([video.controls, video.autoplay, video.muted]).toEqual([true, true, false]);
+  // It would ask for the file whole, which a large one is not answered.
+  expect(video.getAttribute("controlslist")).toBe("nodownload");
   expect(looking()!.textContent).toBe("film.mp4");
 });
 
@@ -3659,6 +3661,7 @@ test("Space plays the selected sound, with its icon and name", async () => {
   await shows(`${HOME}\\song.FLAC`);
   const audio = looking()!.querySelector("audio")!;
   expect([audio.controls, audio.autoplay]).toEqual([true, true]);
+  expect(audio.getAttribute("controlslist")).toBe("nodownload");
   expect(new URL(looking()!.querySelector("img")!.src).host).toBe("icon.localhost");
   expect(within(looking()!).getByText("song.FLAC")).toBeTruthy();
 });
