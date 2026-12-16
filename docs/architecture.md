@@ -822,8 +822,8 @@ Everything else (the size of the overlay, the side the pane is on, the limits in
 | # | Slice | Depends on | Status |
 |---|---|---|---|
 | 1 | Quick Look for pictures | — | done, see "Slice 1: Quick Look for pictures" |
-| 2 | Video, sound and PDF | 1 | next |
-| 3 | Text and code, uncoloured | 1 | |
+| 2 | Video, sound and PDF | 1 | done, see "Slice 2: video, sound and PDF in Quick Look" |
+| 3 | Text and code, uncoloured | 1 | next |
 | 4 | Code colours | 3 | |
 | 5 | The preview pane | 1 | |
 | 6 | The pane is kept in the session | 5 | |
@@ -906,6 +906,25 @@ Review outcome: nothing blocking. Taken: a second stream inside a file (`a.html:
 Seen once: a run of the core's tests never ended. Its preview tests had finished; which test hung is not known, and 145 runs since have passed.
 
 Not checked: a real OneDrive placeholder (the offline attribute, set by hand, stood in for it), the grid and columns by eye (tests only), a display scaled above 100%.
+
+### Slice 2: video, sound and PDF in Quick Look (2026-12-16)
+
+Space on a video or a sound plays it, with the webview's own controls; on a PDF it opens the webview's own viewer in a frame. Closing the preview or moving on takes the player away and stops the sound.
+
+- **Types:** mp4, m4v, mov, mkv, webm; mp3, wav, flac, ogg, opus, m4a, aac; pdf. Each was seen playing. HEVC in an mp4 played on this machine, which needs Windows' decoder. avi, wmv and wma do not play in WebView2 and show as any other file; one of the listed types with a codec it cannot decode says it cannot be shown.
+- **Byte ranges** (`content::answer`): a `Range` gets a 206 with at most 4 MB, and the player asks on from there; each piece opens and closes the file. A range past the end is a 416; one that makes no sense, or several at once, is ignored, as HTTP says. The 200 MB limit is for whole answers only, so it applies to pictures and PDFs, which are asked for whole, and not to what plays.
+- **The keyboard stays with the preview:** arrows go to the next file, Space and Escape close, whatever was clicked last. A PDF's viewer takes the keyboard when it opens or is clicked and no key then reaches the page, so the page takes it back when its window loses it to the frame. Trade-off: a player and the viewer are worked with the mouse and wheel only, and nothing can be typed in the viewer's page box or search.
+- **Escape in a full-screen video** leaves full screen; the next one closes the preview.
+- **PDF is the one type on the list that is not inert.** It runs in the browser's viewer, in a frame of another origin. A web page named `.pdf` is answered as a PDF with `nosniff` and the viewer refuses it; its script did not run. A link in a PDF opens nothing, clicked with or without Ctrl or Shift, and neither does an address or a script run when it opens (tried against a local server, which was never asked). Should a viewer ever allow it, `index.html` lets a frame load only the core's `content` scheme (`frame-src`); a frame sent elsewhere by hand loaded before that line and does not since.
+- **No Download in the player's menu:** it would ask for the file whole, which one over 200 MB is not answered.
+
+Measured in the debug build: a 1.6 GB video (1920 × 1080, 80 Mbit/s) seeks to 95% in 0.8 to 1.1 s, with the core at 14 to 16 MB before and after.
+
+Checked in the running app: every type above played on Space without a click; all of 24 players passed over or closed stopped within 50 ms; a video paused by a click, then the arrow keys; a PDF clicked and scrolled, then the arrow keys; full screen and Escape; a video renamed by another program while it played (it starts again under its new name); a torn video and a missing PDF, which say they cannot be shown; a damaged PDF, which shows the viewer's own message, since a frame does not report failure.
+
+Review outcome: nothing blocking. Taken: a test that several ranges at once do not get a large file whole; the two points above about frames and Download. Left: a file cut short between its size being read and its bytes gets a 416 with the old length, and shows as a failure until the listing catches up. Opening the file first would cure that, but opening an online-only file can start its download.
+
+Not checked: the viewer's keyboard after switching to another program and back; Print and Save in the viewer; a machine without the HEVC decoder; a display scaled above 100%.
 
 ## Deferred
 
