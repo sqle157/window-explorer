@@ -824,8 +824,8 @@ Everything else (the size of the overlay, the side the pane is on, the limits in
 | 1 | Quick Look for pictures | — | done, see "Slice 1: Quick Look for pictures" |
 | 2 | Video, sound and PDF | 1 | done, see "Slice 2: video, sound and PDF in Quick Look" |
 | 3 | Text and code, uncoloured | 1 | done, see "Slice 3: text and code in Quick Look" |
-| 4 | Code colours | 3 | next |
-| 5 | The preview pane | 1 | |
+| 4 | Code colours | 3 | done, see "Slice 4: code colours" |
+| 5 | The preview pane | 1 | next |
 | 6 | The pane is kept in the session | 5 | |
 
 Slice 1 comes first because it carries the unknown: whether WebView2 plays and seeks a video, and opens its PDF viewer in a frame, from a scheme the app serves. It starts by trying both by hand with a throwaway page, and writes down the answer, the time to the first frame of a video over 1 GB and the app's memory while it plays. If seeking does not work or a large file is read whole, slice 2 is re-planned around a server on the loopback address or WebView2's folder mapping; if the PDF viewer does not open, PDF shows its large thumbnail instead, or pdf.js is weighed as a dependency. Pictures and text do not depend on the answer.
@@ -954,6 +954,41 @@ Checked in the running app: UTF-8 with a mark and both kinds of UTF-16, with Win
 Review outcome: nothing blocking. Taken: the log above, which the review asked about; an empty block after a text of exactly 100, 200, … lines, which made the scrollbar too long; a letter split by the cut, left in if a bad byte came earlier in the file. A second look at those fixes found that a shown text which was emptied, locked or replaced by something else took the keyboard with it; the preview now takes it back, seen in the app.
 
 Not checked: a network folder; a display scaled above 100%.
+
+### Slice 4: code colours (2026-12-16)
+
+Code in a preview is coloured with shiki in VS Code's dark colours (`dark-plus`; the app is dark only). The plain text shows first, as before; the colours come from the top down, and the text stays plain where there are none.
+
+- **In a worker** (`src/colour.worker.ts`), one for the window, kept with the languages it has loaded. Done in the page, the first 100 lines of a language not used before would hold the window for up to a quarter of a second.
+- **Block by block:** the text's blocks of 100 lines are coloured in order, shiki's grammar state carried from one to the next, so a comment goes on across them. What is done is handed over about every 16 ms, and between two such stints a newer request, or the preview closing, ends the work.
+- **Only the first 256 KB is coloured** (about 6,000 lines). More costs nothing while it shows, but taking it off the screen does: with 512 KB in colour, closing held the window for 48 to 79 ms; with 256 KB, for 28 to 66 ms, mostly under 50.
+- **Which language:** by the file's type, or its whole name (`Makefile`); shiki knows most types, `LANGUAGES` in `src/colour.ts` adds the rest. Logs, CSV and TSV stay plain, and so does any line of 5,000 letters or more.
+- **All of shiki's languages come along**, loaded one by one as needed: 8.8 MB of files, 1.7 MB in the debug program. Trade-off: no list of ours to keep, for languages nobody here will open.
+- **A file saved while it is shown:** a block whose text is the same keeps its colours until new ones come, so nothing blinks but what changed. One touched but not changed is not coloured again.
+- **Pieces go into the page as text** in `<span>`s, never as the HTML shiki can make.
+
+Why the WebAssembly engine, on 512 KB of real source in each of nine languages, in headless Edge:
+
+| | JavaScript engine | WebAssembly engine |
+|---|---|---|
+| First 100 lines, language not used before | 26–1,239 ms | 5–245 ms |
+| Each later 100 lines, median | 2–10 ms | 2–14 ms |
+| All 512 KB | 0.7–4.2 s | 0.7–5.0 s |
+
+In the app (debug build): first colours 0.2 to 0.8 s after the key on a fresh start, the 120 ms pause included, and 0.15 to 0.2 s once the language is loaded (one reading of 1.1 s, where the plain text was as late). While a 512 KB file was being coloured the worst frame was mostly 14 to 53 ms. Down held through twenty code files: 13 ms. All the app's processes together grew from about 690 to 860 MB over one of each kind of file.
+
+Seen once and not explained: a first file still without colours after 1.5 s. Fifteen fresh starts since, and 300 rounds of quick requests, lost none; most likely a slow start.
+
+A file that is one endless line takes the window about 0.3 s to show. It gets no colours; this is the browser laying the line out, as since slice 3.
+
+Checked in the running app, with screenshots: TypeScript, Rust, CSS, Markdown, a C header, HTML and a Makefile; the end of a cut file; a file saved while shown, the scroll position and the keyboard staying.
+
+Known limits, found in review and left:
+
+- Text selected in a block before its colours arrive loses the selection when they do, as it does in a block that changes when the file is saved.
+- A stop is seen only between blocks. Dense generated code takes up to 5.6 s per 100 KB (C++, in Node; ordinary lines 2 s or less), so after such a file the next one's colours can be seconds late. A shorter line limit does not help: 1,000 letters cost as much per KB as 4,900.
+- The worker starts with the first text of any kind, since it is what decides the language; shiki itself and its languages load with the first code file.
+- If shiki cannot be loaded, text stays plain until the app is started again.
 
 ## Deferred
 

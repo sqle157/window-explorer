@@ -6,7 +6,7 @@
 | Build | pnpm + Vite `^8.0.16` (UI); Cargo (core); `pnpm tauri` ties them | `package.json`, `src-tauri/Cargo.toml` |
 | Language | TypeScript `~6.0.3`; Rust edition 2024 | `package.json`, `tsconfig.json`, `src-tauri/Cargo.toml` |
 | Framework | Tauri `2` (desktop shell); React `^19.1.0` | `src-tauri/Cargo.toml`, `package.json` |
-| UI libraries | `react-virtuoso` `^4.18.24` (virtualised lists and grid) | `package.json` |
+| UI libraries | `react-virtuoso` `^4.18.24` (virtualised lists and grid), `shiki` `^4.6.1` (code colours, in a web worker) | `package.json` |
 | Plugins | `tauri-plugin-single-instance` `2` (registered); `tauri-plugin-opener` `2` (called from Rust only, not registered) | `src-tauri/Cargo.toml`, `src-tauri/src/lib.rs` |
 | Native APIs | `windows-sys` `0.61` (Win32), `windows` `0.62` (shell COM), `png` `0.18` | `src-tauri/Cargo.toml`, `indexer/Cargo.toml` |
 | Tests | Vitest `^5.1.2` + Testing Library `^16.3.3` on `jsdom` (UI); inline `cargo test` (both crates) | `package.json`, `vite.config.ts` |
@@ -26,7 +26,7 @@ Commands:
 - UI type-check and build: `pnpm build`
 - Whole app, debug, no installer: `pnpm tauri build --debug --no-bundle`
 - Run: `pnpm tauri dev`
-- UI tests: `pnpm test` (Vitest, `src/App.test.tsx`, Tauri `invoke` mocked; about 1.5 minutes)
+- UI tests: `pnpm test` (Vitest, `src/App.test.tsx`, Tauri `invoke` and the colouring worker mocked; `src/colour.test.ts`, the real shiki in Node; about 1.5 minutes)
 
 ## Sibling skills that apply <!-- trust: generated -->
 - `typescript-patterns` — `tsconfig.json`
