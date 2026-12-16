@@ -1,4 +1,5 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -209,8 +210,8 @@ const Lines = memo(({ text, pieces }: { text: string; pieces?: Piece[] }) => (
 ));
 
 /// The first part of a text file. It takes the keyboard, for Page Down and
-/// the like to scroll it.
-function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; onError: () => void }) {
+/// the like to scroll it; `beside` the files it waits to be given it.
+function Text({ entry, beside, onNone, onError }: { entry: Entry; beside: boolean; onNone: () => void; onError: () => void }) {
   const [got, setGot] = useState<{ text: string; cut: boolean } | null>(null);
   const blocks = useMemo(() => blocksOf(got?.text ?? ""), [got?.text]);
   // What each block was when it was coloured, and its pieces. Those of a text
@@ -239,18 +240,18 @@ function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; on
     return () => void (late = true);
   }, [entry.modifiedMs]);
   useEffect(() => {
-    const dialog = shown.current?.closest("dialog");
-    shown.current?.focus();
+    const around = shown.current?.closest<HTMLElement>("dialog, .beside");
+    if (!beside) shown.current?.focus();
     // Gone with the keyboard, as when the file was emptied: handed back.
     return () => {
-      if (document.activeElement === document.body) dialog?.focus();
+      if (document.activeElement === document.body) around?.focus();
     };
   }, [!got?.text]);
   if (!got) return null;
   if (!got.text) return <p>This file is empty.</p>;
   return (
     <>
-      <pre ref={shown} tabIndex={-1}>
+      <pre ref={shown} tabIndex={beside ? 0 : -1}>
         {blocks.map((text, at) => (
           <Lines key={at} text={text} pieces={coloured[at]?.text === text ? coloured[at].pieces : undefined} />
         ))}
@@ -262,8 +263,9 @@ function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; on
 
 /// What is in the entry: a picture, video, sound, PDF or text; anything else its icon and what the
 /// list says of it. Give it `lookKey` as `key`, so another entry, or the same
-/// one changed on disk, starts afresh.
-function Preview({ entry }: { entry: Entry }) {
+/// one changed on disk, starts afresh. `beside` the files it plays nothing by
+/// itself and leaves the keyboard alone, and whoever shows it there waits.
+function Preview({ entry, beside = false }: { entry: Entry; beside?: boolean }) {
   const [failed, setFailed] = useState(false);
   // It has a text's name and something else in it.
   const [notText, setNotText] = useState(false);
@@ -275,7 +277,7 @@ function Preview({ entry }: { entry: Entry }) {
   const how = entry.isDir ? undefined : SHOWN.get(typeOf(entry.name));
   // A file passed on the way, an arrow key held, is not asked for: large
   // pictures would hold up the window.
-  const waited = usePause(how !== undefined);
+  const waited = usePause(how !== undefined && !beside) || beside;
   if (how && !failed && !notText && !entry.online) {
     const src = `http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`;
     const onError = () => setFailed(true);
@@ -283,11 +285,11 @@ function Preview({ entry }: { entry: Entry }) {
       <>
         {how === "sound" && icon(entry, PICTURE)}
         {waited && how === "picture" && <img className="whole" alt="" draggable={false} src={src} onError={onError} />}
-        {waited && how === "video" && <video className="whole" controls controlsList="nodownload" autoPlay src={src} onError={onError} />}
-        {waited && how === "sound" && <audio controls controlsList="nodownload" autoPlay src={src} onError={onError} />}
+        {waited && how === "video" && <video className="whole" controls controlsList="nodownload" autoPlay={!beside} src={src} onError={onError} />}
+        {waited && how === "sound" && <audio controls controlsList="nodownload" autoPlay={!beside} src={src} onError={onError} />}
         {/* One that cannot be had shows the core's message in the frame. */}
         {waited && how === "pdf" && <iframe title={entry.name} src={src} />}
-        {waited && how === "text" && <Text entry={entry} onNone={() => setNotText(true)} onError={onError} />}
+        {waited && how === "text" && <Text entry={entry} beside={beside} onNone={() => setNotText(true)} onError={onError} />}
         <p className="name">{entry.name}</p>
       </>
     );
@@ -366,6 +368,63 @@ function QuickLook({ entry, onArrow, onClose, onGone }: {
 }
 /// Whether a preview is over the window: the window's own keys then wait.
 const covered = () => document.querySelector("dialog[open]") !== null;
+
+/// The entry's preview beside the files. It follows the selection once that
+/// has settled; the last entry stays until then. The keyboard comes here only
+/// by a click or Tab, and goes back to the list through `onBack`.
+function Beside({ entry, onBack }: { entry: Entry; onBack: () => void }) {
+  const [settled, setSettled] = useState(entry);
+  const key = lookKey(entry);
+  useEffect(() => {
+    const pause = setTimeout(() => setSettled(entry), THUMB_PAUSE);
+    return () => clearTimeout(pause);
+  }, [key]);
+  // The one settled on, as the list has it now.
+  const shown = lookKey(settled) === key ? entry : settled;
+  // Gone with the keyboard: handed back.
+  useEffect(
+    () => () => {
+      if (document.activeElement === document.body) onBack();
+    },
+    [lookKey(shown)],
+  );
+  // A PDF's viewer takes the keyboard when it is clicked, and no key would
+  // reach the page again: given back to what had it.
+  useEffect(() => {
+    let had = document.activeElement;
+    const onFocus = (e: FocusEvent) => {
+      if (!(e.target instanceof HTMLIFrameElement)) had = e.target as Element;
+    };
+    const onBlur = () =>
+      setTimeout(() => {
+        if (!(document.activeElement instanceof HTMLIFrameElement)) return;
+        (had as HTMLElement | null)?.focus();
+        if (document.activeElement instanceof HTMLIFrameElement) onBack();
+      });
+    document.addEventListener("focusin", onFocus);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("focusin", onFocus);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+  return (
+    <div
+      className="beside"
+      tabIndex={-1}
+      // Nothing in it to type to: what was meant is the list.
+      onFocus={(e) => e.target === e.currentTarget && onBack()}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        // It would also clear the search.
+        e.stopPropagation();
+        onBack();
+      }}
+    >
+      <Preview key={lookKey(shown)} entry={shown} beside />
+    </div>
+  );
+}
 
 /// A column beside the tab's own: a folder above it, with the entry on the
 /// way marked, or the selected folder's contents. For looking and clicking;
@@ -473,6 +532,7 @@ function Tab({
   onPath,
   mode,
   onMode,
+  preview,
 }: {
   id: number;
   pane: number;
@@ -487,6 +547,8 @@ function Tab({
   /// How it shows its entries; the pane keeps that for each tab.
   mode: View;
   onMode: (mode: View) => void;
+  /// Where its selected entry is previewed, if that is this tab's to do.
+  preview: HTMLElement | null;
 }) {
   const live = useRef(active);
   live.current = active;
@@ -1349,6 +1411,13 @@ function Tab({
           onGone={() => scroller.current?.focus()}
         />
       )}
+      {preview &&
+        // Not behind Quick Look: a video would play twice.
+        !looking &&
+        createPortal(
+          current ? <Beside entry={current} onBack={() => scroller.current?.focus()} /> : <p>Nothing is selected.</p>,
+          preview,
+        )}
     </section>
   );
 }
@@ -1381,6 +1450,9 @@ function Pane({
   onEmpty,
   split,
   onSplit,
+  preview,
+  previewing,
+  onPreview,
 }: {
   pane: number;
   active: boolean;
@@ -1402,6 +1474,11 @@ function Pane({
   split: boolean;
   /// Given to the pane that shows the Split button.
   onSplit?: () => void;
+  /// Where the selected entry is previewed, if that is this pane's to do.
+  preview: HTMLElement | null;
+  previewing: boolean;
+  /// Given to the pane that shows the Preview button.
+  onPreview?: () => void;
 }) {
   const [tabs, setTabs] = useState<Open[]>(() =>
     (first?.tabs ?? [start]).map(
@@ -1525,6 +1602,20 @@ function Pane({
             Split
           </button>
         )}
+        {onPreview && (
+          <button
+            aria-pressed={previewing}
+            title="Preview pane (Alt+P)"
+            // It is the window's, not this pane's: the other stays active.
+            onMouseDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onClick={onPreview}
+          >
+            Preview
+          </button>
+        )}
       </div>
       <div className="panels" ref={panels}>
         {tabs.map((tab) => (
@@ -1539,6 +1630,7 @@ function Pane({
             onPath={(path) => setTabs((all) => all.map((one) => (one.id === tab.id ? { ...one, path } : one)))}
             mode={tab.view}
             onMode={(view) => show(tab.id, view)}
+            preview={tab.id === front ? preview : null}
           />
         ))}
       </div>
@@ -1589,6 +1681,9 @@ function App() {
   const [split, setSplit] = useState(false);
   const [hidden, setHidden] = useState(false);
   const hiding = useMemo(() => ({ shown: hidden, toggle: () => setHidden((now) => !now) }), [hidden]);
+  // The preview pane is open; and its place in the page, once it has one.
+  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState<HTMLElement | null>(null);
   // The pane the keyboard is in, or was in last.
   const [active, setActive] = useState(0);
   // The folder in front in each pane.
@@ -1603,8 +1698,10 @@ function App() {
     // On the window, like the tab keys.
     const onKey = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
-      if (!e.ctrlKey || e.altKey || covered()) return;
-      if (e.shiftKey && key === "s") setSplit((now) => !now);
+      if (covered()) return;
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && key === "p") setPreviewing((now) => !now);
+      else if (!e.ctrlKey || e.altKey) return;
+      else if (e.shiftKey && key === "s") setSplit((now) => !now);
       else if (!e.shiftKey && key === "h") setHidden((now) => !now);
       else return;
       e.preventDefault();
@@ -1656,8 +1753,11 @@ function App() {
     saving.current = saving.current.then(() => invoke("session_save", { session: JSON.parse(now) })).catch((e) => console.error("The session was not saved:", e));
   }, [now]);
 
-  const activate = (e: React.SyntheticEvent) =>
-    setActive(Number((e.target as HTMLElement).closest<HTMLElement>("[data-pane]")?.dataset.pane ?? 0));
+  const activate = (e: React.SyntheticEvent) => {
+    const within = (e.target as HTMLElement).closest<HTMLElement>("[data-pane]");
+    // Not in the preview, which belongs to neither.
+    if (within) setActive(Number(within.dataset.pane));
+  };
 
   return (
     <main
@@ -1683,9 +1783,21 @@ function App() {
           onEmpty={pane === 1 ? () => setSplit(false) : undefined}
           split={split}
           onSplit={pane === 0 ? () => setSplit((now) => !now) : undefined}
+          preview={active === pane ? preview : null}
+          previewing={previewing}
+          onPreview={
+            pane === 0
+              ? () => {
+                  setPreviewing((now) => !now);
+                  focus(active);
+                }
+              : undefined
+          }
         />
       ))}
       </Hidden.Provider>
+      {/* Filled by the tab in front of the active pane. */}
+      {previewing && <aside ref={setPreview} className="preview" aria-label="Preview" />}
     </main>
   );
 }

@@ -350,21 +350,21 @@ main {
   background: none;
 }
 
-/* Fitted to the window, never larger than it is. */
-.look .whole {
+/* Fitted to the window or the pane, never larger than it is. */
+:is(.look, .preview) .whole {
   min-height: 0;
   max-width: 100%;
   object-fit: contain;
 }
 
-.look iframe {
+:is(.look, .preview) iframe {
   flex: 1;
   width: 100%;
   min-height: 0;
   border: 0;
 }
 
-.look pre {
+:is(.look, .preview) pre {
   flex: 1;
   box-sizing: border-box;
   width: 100%;
@@ -379,21 +379,21 @@ main {
   tab-size: 4;
 }
 
-.look pre:focus {
+:is(.look, .preview) pre:focus {
   outline: none;
 }
 
 /* Blocks of 100 lines, drawn only where they show. */
-.look pre > div {
+:is(.look, .preview) pre > div {
   content-visibility: auto;
   contain-intrinsic-height: auto 1800px;
 }
 
-.look audio {
+:is(.look, .preview) audio {
   width: min(480px, 100%);
 }
 
-.look p {
+:is(.look, .preview) p {
   margin: 0;
   max-width: 100%;
   text-align: center;
@@ -401,16 +401,43 @@ main {
   color: GrayText;
 }
 
-.look .name {
+:is(.look, .preview) .name {
   color: CanvasText;
 }
 
-.look .about {
+:is(.look, .preview) .about {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
   max-width: 100%;
+}
+
+/* The preview pane: one entry beside the files. */
+.preview {
+  flex: 0 0 35%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 12px;
+  border-left: 1px solid var(--line);
+}
+
+.preview .beside {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.preview .beside:focus {
+  outline: none;
+}
+
+.preview pre:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: -2px;
 }
 
 .bar button[aria-pressed="true"] {
@@ -421,6 +448,7 @@ main {
 main > .pane {
   flex: 1;
   min-width: 0;
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
 }
@@ -439,6 +467,17 @@ main > .pane {
   margin-left: auto;
 }
 
-.tabs .split[aria-pressed="true"] {
+.tabs [aria-pressed="true"] {
   color: Highlight;
+}
+
+/* A narrow pane, as two beside a preview: room for the names first. */
+@container (max-width: 360px) {
+  .bar {
+    flex-wrap: wrap;
+  }
+
+  .files :is(th, td):nth-child(2) {
+    display: none;
+  }
 }

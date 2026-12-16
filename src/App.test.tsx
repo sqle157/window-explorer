@@ -4220,3 +4220,241 @@ test("a click beside the picture closes the preview, one on it does not", async 
   await user.click(looking()!);
   expect(looking()).toBeNull();
 });
+
+// The preview pane: the same preview beside the files, following the selection.
+
+const beside = () => screen.queryByRole("complementary", { name: "Preview" });
+/** The file whose content the pane asks the core for; null if it asks for none. */
+const besideAsks = () => {
+  const asked = [...(beside()?.querySelectorAll("[src]") ?? [])].map((one) => new URL(one.getAttribute("src")!)).filter((url) => url.host === "content.localhost");
+  return asked.length ? asked[0].searchParams.get("path") : null;
+};
+const showsBeside = (path: string) => waitFor(() => expect(besideAsks()).toBe(path));
+const previewKey = (user: ReturnType<typeof start>) => user.keyboard("{Alt>}p{/Alt}");
+/** The home folder with `names` in it, the first one selected and shown in the pane. */
+async function lookBeside(...names: string[]) {
+  const user = await look(...names);
+  await previewKey(user);
+  await waitFor(() => expect(beside()!.textContent).toContain(names[0]));
+  return user;
+}
+/** The same for one text file, once its text shows. */
+async function readBeside(name: string, text: string) {
+  texts[`${HOME}\\${name}`] = { text, cut: false };
+  const user = await lookBeside(name, "b.jpg");
+  await waitFor(() => expect(beside()!.querySelector("pre")?.textContent).toBe(text));
+  return { user, shown: beside()!.querySelector("pre")! };
+}
+
+test("Alt+P shows the selected file beside the files, and again closes it", async () => {
+  const user = await look("a.jpg", "b.jpg");
+  expect(beside()).toBeNull();
+
+  await previewKey(user);
+  await showsBeside(`${HOME}\\a.jpg`);
+  expect(beside()!.textContent).toBe("a.jpg");
+  expect(document.activeElement).toBe(filesList());
+
+  await previewKey(user);
+  expect(beside()).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("the Preview button opens and closes the pane, and the list keeps the keyboard", async () => {
+  const user = await look("a.jpg");
+  const button = screen.getByRole("button", { name: "Preview" });
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+
+  await user.click(button);
+  await showsBeside(`${HOME}\\a.jpg`);
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).toBe(filesList());
+
+  await user.click(button);
+  expect(beside()).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("Alt+P in the address field opens the pane and types nothing", async () => {
+  const user = await look("a.jpg");
+  await user.click(screen.getByLabelText("Address"));
+
+  await previewKey(user);
+
+  await showsBeside(`${HOME}\\a.jpg`);
+  expect(address()).toBe(HOME);
+  expect(document.activeElement).toBe(screen.getByLabelText("Address"));
+});
+
+test("the pane follows the selection, and files passed on the way are not asked for", async () => {
+  await lookBeside("a.jpg", "b.png", "c.exe", "d.bmp");
+  await showsBeside(`${HOME}\\a.jpg`);
+  const seen = new Set<string>();
+  const watcher = new MutationObserver(() => {
+    for (const one of beside()!.querySelectorAll("[src]")) seen.add(one.getAttribute("src")!);
+  });
+  watcher.observe(beside()!, { subtree: true, childList: true, attributes: true, attributeFilter: ["src"] });
+
+  // As a held key repeats.
+  for (let i = 0; i < 3; i++) {
+    fireEvent.keyDown(filesList(), { key: "ArrowDown", repeat: i > 0 });
+    await new Promise((done) => setTimeout(done, 30));
+    expect(besideAsks()).toBe(`${HOME}\\a.jpg`);
+  }
+
+  await showsBeside(`${HOME}\\d.bmp`);
+  watcher.disconnect();
+  expect([...seen].map((src) => baseName(new URL(src).searchParams.get("path")!))).toEqual(["d.bmp"]);
+});
+
+test.each(["film.mp4", "song.mp3"])("%s beside the files waits to be played", async (name) => {
+  await lookBeside(name);
+  await showsBeside(`${HOME}\\${name}`);
+
+  const player = beside()!.querySelector<HTMLMediaElement>("video, audio")!;
+  expect([player.controls, player.autoplay]).toEqual([true, false]);
+});
+
+test("text beside the files leaves the keyboard with the list", async () => {
+  await readBeside("a.txt", "one\ntwo\n");
+
+  expect(document.activeElement).toBe(filesList());
+});
+
+test.each(["Files", "Search"])("the keyboard a PDF beside the files takes goes back to where it was: %s", async (label) => {
+  const user = await lookBeside("a.pdf");
+  await showsBeside(`${HOME}\\a.pdf`);
+  const had = screen.getByLabelText(label);
+  await user.click(had);
+  had.focus();
+
+  // As the viewer does when it is clicked.
+  beside()!.querySelector("iframe")!.focus();
+  fireEvent.blur(window);
+
+  await waitFor(() => expect(document.activeElement).toBe(had));
+});
+
+test("a click in the text gives it the keyboard, and Escape gives it back and keeps the search", async () => {
+  texts[`${HOME}\\Docs\\report.txt`] = { text: "found", cut: false };
+  const user = await look("a.jpg");
+  await previewKey(user);
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await waitFor(() => expect(beside()!.querySelector("pre")?.textContent).toBe("found"));
+  const shown = beside()!.querySelector("pre")!;
+
+  await user.click(shown);
+  expect(document.activeElement).toBe(shown);
+  await user.keyboard("{Escape}");
+
+  expect(document.activeElement).toBe(filesList());
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("rep");
+});
+
+test("the list has the keyboard when the text that had it goes", async () => {
+  const { user, shown } = await readBeside("a.txt", "one");
+  await user.click(shown);
+  expect(document.activeElement).toBe(shown);
+
+  gone = [`${HOME}\\a.txt`];
+  outside = [`${HOME}\\b.jpg`];
+  await emit("folder-changed", HOME);
+
+  await showsBeside(`${HOME}\\b.jpg`);
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("the list has the keyboard when the text that had it is emptied, or the pane is closed", async () => {
+  const path = `${HOME}\\a.txt`;
+  const { user, shown } = await readBeside("a.txt", "one");
+  await user.click(shown);
+
+  texts[path] = { text: "", cut: false };
+  changed[path] = 1700000000000;
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(beside()!.textContent).toContain("is empty"));
+  expect(document.activeElement).toBe(filesList());
+
+  texts[path] = { text: "two", cut: false };
+  changed[path] = 1700000001000;
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(beside()!.querySelector("pre")?.textContent).toBe("two"));
+  await user.click(beside()!.querySelector("pre")!);
+  await previewKey(user);
+  expect(beside()).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("of two panes the preview shows the active one's file, and a click in it changes neither", async () => {
+  texts[`${HOME}\\a.txt`] = { text: "one", cut: false };
+  const user = await look("a.txt", "b.jpg");
+  await splitKey(user);
+  await pane("Right").findByText("b.jpg");
+  await user.click(pane("Right").getByText("a.txt"));
+  await user.click(screen.getByRole("button", { name: "Preview" }));
+  await waitFor(() => expect(beside()!.querySelector("pre")).toBeTruthy());
+
+  await user.click(beside()!.querySelector("pre")!);
+  expect(rightPane()!.className).toContain("active");
+  await user.click(pane("Left").getByText("b.jpg"));
+
+  await showsBeside(`${HOME}\\b.jpg`);
+  expect(beside()!.querySelector("pre")).toBeNull();
+});
+
+test("the preview shows what is selected in the tab in front, search hits included", async () => {
+  texts[`${HOME}\\Docs\\report.txt`] = { text: "found", cut: false };
+  const user = await lookBeside("a.jpg", "b.jpg");
+  await user.keyboard("{Control>}t{/Control}");
+  await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+  const front = () => within(document.querySelector<HTMLElement>("section:not([hidden])")!);
+  await user.click(await front().findByText("b.jpg"));
+  await showsBeside(`${HOME}\\b.jpg`);
+
+  await user.keyboard("{Control>}{Tab}{/Control}");
+  await showsBeside(`${HOME}\\a.jpg`);
+
+  await user.type(front().getByLabelText("Search"), "rep");
+  await waitFor(() => expect(beside()!.textContent).toContain("found"));
+});
+
+test("while Quick Look is open the pane shows nothing, and Alt+P does nothing", async () => {
+  const user = await lookBeside("a.mp4");
+  await showsBeside(`${HOME}\\a.mp4`);
+
+  await user.keyboard(" ");
+  await shows(`${HOME}\\a.mp4`);
+  expect(looking()!.querySelector("video")!.autoplay).toBe(true);
+  expect(besideAsks()).toBeNull();
+  await previewKey(user);
+  expect(document.querySelector("aside")).toBeTruthy();
+
+  await user.keyboard(" ");
+  await showsBeside(`${HOME}\\a.mp4`);
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("the pane says so when nothing is selected", async () => {
+  const user = await lookBeside("a.jpg");
+
+  gone = [`${HOME}\\Docs`, `${HOME}\\notes.txt`];
+  outside = [];
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(beside()!.textContent).toBe("Nothing is selected."));
+  await previewKey(user);
+  expect(beside()).toBeNull();
+});
+
+test("a file changed on disk is shown anew beside the files", async () => {
+  const path = `${HOME}\\a.jpg`;
+  await lookBeside("a.jpg");
+  await showsBeside(path);
+  const version = () => new URL(beside()!.querySelector("img")!.src).searchParams.get("v");
+  expect(version()).toBe("0");
+
+  changed[path] = 1700000000000;
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(version()).toBe("1700000000000"));
+});
