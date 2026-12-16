@@ -2046,6 +2046,7 @@ const onePane = (tabs: unknown[], front = 0, views: unknown[] = tabs.map(() => "
   split: false,
   active: 0,
   hidden: false,
+  preview: false,
   panes: [{ tabs, views, front }],
 });
 
@@ -2165,6 +2166,7 @@ test("splitting and closing the second pane save the session", async () => {
       split: true,
       active: 1,
       hidden: false,
+      preview: false,
       panes: [
         { tabs: [HOME], views: ["details"], front: 0 },
         { tabs: [HOME], views: ["details"], front: 0 },
@@ -4503,4 +4505,36 @@ test("a file changed on disk is shown anew beside the files", async () => {
   await emit("folder-changed", HOME);
 
   await waitFor(() => expect(version()).toBe("1700000000000"));
+});
+
+test("the open preview pane is saved, and so is closing it", async () => {
+  const user = await look("a.jpg");
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME])));
+
+  await previewKey(user);
+  await waitFor(() => expect(lastSaved()).toEqual({ ...onePane([HOME]), preview: true }));
+  await previewKey(user);
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([HOME])));
+});
+
+test("a session with the preview pane open comes back with it", async () => {
+  outside = [`${HOME}\\a.jpg`];
+  session = { ...onePane([HOME]), preview: true };
+  start();
+
+  await showsBeside(`${HOME}\\a.jpg`);
+  expect(screen.getByRole("button", { name: "Preview" }).getAttribute("aria-pressed")).toBe("true");
+  await pause();
+  expect(savedSessions).toEqual([]);
+});
+
+test("a session from before the preview pane starts without it", async () => {
+  session = { split: false, active: 0, hidden: false, panes: [{ tabs: [HOME], views: ["details"], front: 0 }] };
+  start();
+
+  await screen.findByText("Docs");
+  expect(beside()).toBeNull();
+  // Nothing to put right: the session is not written again for it.
+  await pause();
+  expect(savedSessions).toEqual([]);
 });

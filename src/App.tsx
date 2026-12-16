@@ -1432,7 +1432,7 @@ type Open = { id: number; start: string | null; path: string | null; view: View 
 /// A pane as the session keeps it: each tab's folder and, in the same order,
 /// its view; and the tab in front.
 type Kept = { tabs: (string | null)[]; views: View[]; front: number };
-type Session = { split: boolean; active: number; hidden: boolean; panes: Kept[] };
+type Session = { split: boolean; active: number; hidden: boolean; preview: boolean; panes: Kept[] };
 
 /// What a tab is called: its folder's name, or the whole path for a drive.
 function title(path: string | null) {
@@ -1673,7 +1673,7 @@ function sane(raw: unknown): Session | null {
   if (panes.length === 0) return null;
   const split = from.split === true && panes.length === 2;
   // In the order it is saved in: the two are compared as text.
-  return { split, active: split && from.active === 1 ? 1 : 0, hidden: from.hidden === true, panes: split ? panes : [panes[0]] };
+  return { split, active: split && from.active === 1 ? 1 : 0, hidden: from.hidden === true, preview: from.preview === true, panes: split ? panes : [panes[0]] };
 }
 
 function App() {
@@ -1741,6 +1741,7 @@ function App() {
         was.current = session?.split ?? false;
         setSplit(was.current);
         setHidden(session?.hidden ?? false);
+        setPreviewing(session?.preview ?? false);
         setActive(session?.active ?? 0);
         setLast(session);
       });
@@ -1754,7 +1755,7 @@ function App() {
   // Saved on every change, one save after the other. Not while a pane has yet
   // to report: that would save the session without it.
   const shown = (split ? [0, 1] : [0]).map((pane) => kept[pane]);
-  const now = ready && shown.every(Boolean) ? JSON.stringify({ split, active, hidden, panes: shown }) : null;
+  const now = ready && shown.every(Boolean) ? JSON.stringify({ split, active, hidden, preview: previewing, panes: shown }) : null;
   useEffect(() => {
     if (now === null || now === saved.current) return;
     saved.current = now;

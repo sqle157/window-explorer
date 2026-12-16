@@ -30,6 +30,9 @@ pub struct Session {
     /// choice has none: they are not.
     #[serde(default)]
     pub hidden: bool,
+    /// Whether the preview pane is open. A file from before it has none: it is not.
+    #[serde(default)]
+    pub preview: bool,
     pub panes: Vec<Pane>,
 }
 
@@ -82,6 +85,7 @@ mod tests {
             split: true,
             active: 1,
             hidden: true,
+            preview: true,
             panes: vec![
                 Pane {
                     tabs: vec![Some("C:\\Users".into()), None],
@@ -103,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_saved_before_views_loads_with_none() {
+    fn a_session_saved_before_views_and_the_preview_loads_with_none() {
         let file = scratch("before-views").join("session.json");
         let before = r#"{"version":1,"split":false,"active":0,"panes":[{"tabs":["C:\\Users",null],"front":1}]}"#;
         fs::write(&file, before).unwrap();
@@ -111,7 +115,7 @@ mod tests {
         let session = load(&file).unwrap();
 
         let pane = Pane { tabs: vec![Some("C:\\Users".into()), None], views: serde_json::Value::Null, front: 1 };
-        assert_eq!(session, Session { split: false, active: 0, hidden: false, panes: vec![pane] });
+        assert_eq!(session, Session { split: false, active: 0, hidden: false, preview: false, panes: vec![pane] });
     }
 
     #[test]
@@ -162,7 +166,7 @@ mod tests {
         let dir = scratch("replace");
         let file = dir.join("session.json");
         save(&file, &two_panes()).unwrap();
-        let one = Session { split: false, active: 0, hidden: false, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), front: 0 }] };
+        let one = Session { split: false, active: 0, hidden: false, preview: false, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), front: 0 }] };
 
         save(&file, &one).unwrap();
 
