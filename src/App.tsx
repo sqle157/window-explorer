@@ -184,7 +184,14 @@ function Text({ entry, onNone, onError }: { entry: Entry; onNone: () => void; on
     );
     return () => void (late = true);
   }, [entry.modifiedMs]);
-  useEffect(() => shown.current?.focus(), [!got?.text]);
+  useEffect(() => {
+    const dialog = shown.current?.closest("dialog");
+    shown.current?.focus();
+    // Gone with the keyboard, as when the file was emptied: handed back.
+    return () => {
+      if (document.activeElement === document.body) dialog?.focus();
+    };
+  }, [!got?.text]);
   if (!got) return null;
   if (!got.text) return <p>This file is empty.</p>;
   const lines = got.text.split("\n");

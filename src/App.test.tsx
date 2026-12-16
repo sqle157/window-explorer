@@ -3822,6 +3822,31 @@ test("a text written to while it is shown stays, with what is new, where it was 
   expect(document.activeElement).toBe(shown);
 });
 
+test.each([
+  ["empty", { text: "", cut: false }, "This file is empty"],
+  ["something else", null, "12B"],
+  ["unreadable", undefined, "cannot be shown"],
+])("a shown text that becomes %s leaves the keyboard with the preview", async (_, next, says) => {
+  const path = `${HOME}\\a.log`;
+  texts[path] = { text: "before", cut: false };
+  const user = await look("a.log", "b.zip");
+  await user.keyboard(" ");
+  await waitFor(() => expect(document.activeElement?.tagName).toBe("PRE"));
+
+  if (next === undefined) delete texts[path];
+  else texts[path] = next;
+  changed[path] = 1700000000000;
+  await emit("folder-changed", HOME);
+  await waitFor(() => expect(looking()!.textContent).toContain(says));
+
+  await waitFor(() => expect(document.activeElement).toBe(looking()));
+  await user.keyboard("{ArrowDown}");
+  expect(looking()!.getAttribute("aria-label")).toBe("b.zip");
+  await user.keyboard(" ");
+  expect(looking()).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+});
+
 test("a text that could not be read is read again when the file changes", async () => {
   const path = `${HOME}\\busy.log`;
   const user = await look("busy.log");
