@@ -7,6 +7,7 @@ pub mod indexer;
 pub mod listing;
 pub mod search;
 pub mod session;
+pub mod unpack;
 pub mod watch;
 
 use std::collections::{HashMap, VecDeque};
@@ -117,10 +118,53 @@ fn openable(path: &str) -> Result<&Path, String> {
     }
 }
 
-/// Opens a file with its default app.
+/// Opens a file with its default app; one in an archive from a copy.
 #[tauri::command]
-fn open_path(path: String) -> Result<(), String> {
-    tauri_plugin_opener::open_path(openable(&path)?, None::<&str>).map_err(|e| e.to_string())
+async fn open_path(window: tauri::WebviewWindow, path: String) -> Result<(), String> {
+    use tauri::Manager;
+    let (app, owner) = (window.app_handle().clone(), owner(&window)?);
+    let file = tauri::async_runtime::spawn_blocking(move || {
+        let file = Path::new(&path);
+        if archive::holding(file).is_some_and(|archive| archive != file) {
+            return app.state::<unpack::Unpacked>().open(owner, &path);
+        }
+        openable(&path).map(|file| Some(file.to_path_buf()))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    // Cancelled while it was copied out.
+    let Some(file) = file else { return Ok(()) };
+    // On the main thread, as the shell wants it.
+    let (tell, told) = std::sync::mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tell.send(tauri_plugin_opener::open_path(file, None::<&str>));
+        })
+        .map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || told.recv())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Copies a file out of an archive for a preview and returns the copy's path.
+#[tauri::command]
+async fn unpack(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || app.state::<unpack::Unpacked>().preview(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|copy| copy.to_string_lossy().into_owned())
+}
+
+/// Where files copied out of archives go: a folder of their own in the app's
+/// local one.
+fn copies(identifier: &str) -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join(identifier)
+        .join("unpacked")
 }
 
 /// Sends files and folders to the Recycle Bin. `false`: the user cancelled,
@@ -348,6 +392,8 @@ async fn watch(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    use tauri::Manager;
+    let context = tauri::generate_context!();
     tauri::Builder::default()
         // First: a second copy of the app hands over here and exits, before
         // it opens a window, asks for the indexer or reads the session.
@@ -364,6 +410,7 @@ pub fn run() {
         .manage(Listed::default())
         .manage(Watching::default())
         .manage(icons::Icons::default())
+        .manage(unpack::Unpacked::new(copies(&context.config().identifier)))
         // Pictures only: the icon or the thumbnail of a full, plain path at
         // a size in `icons::SIZES`. Anything else is refused.
         .register_asynchronous_uri_scheme_protocol("icon", |context, request, responder| {
@@ -406,7 +453,10 @@ pub fn run() {
                 responder.respond(content::answer(&request.uri().to_string(), range));
             });
         })
-        .setup(|_| {
+        .setup(|app| {
+            // What an app that was ended left behind. Not before this: a
+            // second copy of the app is gone by now.
+            app.state::<unpack::Unpacked>().clear();
             // Off the main thread: the UAC prompt can sit unanswered for as
             // long as it likes without holding up the window.
             std::thread::spawn(indexer::start);
@@ -414,10 +464,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             copy, delete, list_dir, new_folder, open_path, paste, read_text, rename, search,
-            send, session_load, session_save, unwatch, watch
+            send, session_load, session_save, unpack, unwatch, watch
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(context)
+        .expect("error while running tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<unpack::Unpacked>().clear();
+            }
+        });
 }
 
 #[cfg(test)]

@@ -7,15 +7,17 @@
 use crate::listing::Entry;
 use std::io;
 use std::path::{Component, Path};
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{E_FAIL, HWND};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
 };
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName,
-    SIGDN_PARENTRELATIVEPARSING,
+    BHID_EnumItems, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    FileOperation, IEnumShellItems, IFileOperation, IShellItem, IShellItem2,
+    SHCreateItemFromParsingName, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -37,28 +39,87 @@ pub fn holding(path: &Path) -> Option<&Path> {
 
 /// What is in `dir`, an archive or a folder in one, in no order.
 pub fn list(dir: &Path) -> io::Result<Vec<Entry>> {
-    let dir = dir.to_path_buf();
+    on_shell(dir, read).map_err(io::Error::other)
+}
+
+/// Does `work` on `path`, in an archive, with the shell.
+fn on_shell<T: Send + 'static>(
+    path: &Path,
+    work: impl FnOnce(&Path) -> windows::core::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let path = path.to_path_buf();
     // A thread of its own: the shell needs a single-threaded COM apartment.
     let worker = std::thread::spawn(move || {
         // SAFETY: balanced by the `CoUninitialize` below, on this thread.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.ok()?;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+            .ok()
+            .map_err(|e| e.message())?;
         // In a function so every COM object is released before COM is.
-        let entries = read(&dir);
+        let done = work(&path);
         // SAFETY: pairs with the successful `CoInitializeEx` above.
         unsafe { CoUninitialize() };
-        entries.map_err(|e| {
+        done.map_err(|e| {
             // The shell's "Unspecified error" for a file that is not an archive.
             let why = if e.code() == E_FAIL {
                 "it is damaged, or not an archive".into()
             } else {
                 e.message()
             };
-            io::Error::other(format!("{} cannot be read: {why}", dir.display()))
+            format!("{} cannot be read: {why}", path.display())
         })
     });
-    worker
-        .join()
-        .map_err(|_| io::Error::other("Reading the archive failed"))?
+    worker.join().map_err(|_| "Reading the archive failed")?
+}
+
+/// Copies `file`, in an archive, into the folder `to`. With a `limit` on the
+/// bytes to unpack for it, the shell asks and shows nothing; without one it
+/// may, for the window `owner`. `Ok(false)`: cancelled, or it could not ask.
+pub fn copy_out(file: &Path, to: &Path, limit: Option<u64>, owner: isize) -> Result<bool, String> {
+    // The other formats are unpacked from the start up to the file.
+    let whole = holding(file)
+        .filter(|archive| {
+            !archive
+                .extension()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("zip"))
+        })
+        .and_then(|archive| archive.metadata().ok())
+        .map(|archive| archive.len());
+    let to = to.to_path_buf();
+    let copied = on_shell(file, move |file| {
+        // SAFETY: plain COM calls on objects created and kept on this thread;
+        // every pointer passed outlives its call.
+        unsafe {
+            let item: IShellItem2 =
+                SHCreateItemFromParsingName(&HSTRING::from(file.as_os_str()), None)?;
+            let kind = item.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM)?;
+            if kind.contains(SFGAO_FOLDER) && !kind.contains(SFGAO_STREAM) {
+                return Ok(Err("Not a file"));
+            }
+            let size = whole.unwrap_or_else(|| item.GetUInt64(&PKEY_Size).unwrap_or(0));
+            if limit.is_some_and(|limit| size > limit) {
+                return Ok(Err(
+                    "This file is too large to be shown from an archive. Open it to see it.",
+                ));
+            }
+            let shell: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            let quiet = FOF_SILENT | FOF_NOERRORUI;
+            shell.SetOperationFlags(
+                FOF_NOCONFIRMATION | limit.map_or(FILEOPERATION_FLAGS(0), |_| quiet),
+            )?;
+            if owner != 0 {
+                shell.SetOwnerWindow(HWND(owner as _))?;
+            }
+            let to: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(to.as_os_str()), None)?;
+            shell.CopyItem(&item, &to, None, None)?;
+            let performed = shell.PerformOperations();
+            // Cancelled, which can show up as an error above as well.
+            if shell.GetAnyOperationsAborted()?.as_bool() {
+                return Ok(Ok(false));
+            }
+            performed.map(|()| Ok(true))
+        }
+    })?;
+    copied.map_err(String::from)
 }
 
 fn read(dir: &Path) -> windows::core::Result<Vec<Entry>> {
@@ -158,6 +219,32 @@ pub(crate) mod tests {
         out.extend(at.to_le_bytes());
         out.extend([0; 2]);
         out
+    }
+
+    /// A tar of these, each a file holding `x`, or a link to what it names.
+    pub(crate) fn tar(entries: &[(&str, Option<&str>)]) -> Vec<u8> {
+        let mut tar = Vec::new();
+        for (name, link) in entries {
+            let mut head = [0u8; 512];
+            head[..name.len()].copy_from_slice(name.as_bytes());
+            head[100..107].copy_from_slice(b"0000644");
+            head[124..135].copy_from_slice(if link.is_some() { b"00000000000" } else { b"00000000001" });
+            head[136..147].copy_from_slice(b"14524663400");
+            head[148..156].fill(b' ');
+            head[156] = if link.is_some() { b'2' } else { b'0' };
+            let target = link.unwrap_or_default();
+            head[157..157 + target.len()].copy_from_slice(target.as_bytes());
+            head[257..265].copy_from_slice(b"ustar\x0000");
+            let sum: u32 = head.iter().map(|byte| *byte as u32).sum();
+            head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+            tar.extend(head);
+            if link.is_none() {
+                tar.push(b'x');
+                tar.extend([0; 511]);
+            }
+        }
+        tar.extend([0; 1024]);
+        tar
     }
 
     /// `name` in a fresh folder, a zip of two files and a folder.
@@ -332,23 +419,7 @@ pub(crate) mod tests {
         assert_eq!(names(&dir.join("a.zip")), ["ok.txt"]);
 
         // The shell leaves them out of a tar as well: `plain` stands behind it.
-        let mut tar = Vec::new();
-        for name in ["ok.txt", "../up.txt", "x:y.txt", "a/../../up.txt"] {
-            let mut head = [0u8; 512];
-            head[..name.len()].copy_from_slice(name.as_bytes());
-            head[100..107].copy_from_slice(b"0000644");
-            head[124..135].copy_from_slice(b"00000000001");
-            head[136..147].copy_from_slice(b"14524663400");
-            head[148..156].fill(b' ');
-            head[156] = b'0';
-            head[257..265].copy_from_slice(b"ustar\x0000");
-            let sum: u32 = head.iter().map(|byte| *byte as u32).sum();
-            head[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
-            tar.extend(head);
-            tar.push(b'x');
-            tar.extend([0; 511]);
-        }
-        tar.extend([0; 1024]);
+        let tar = tar(&["ok.txt", "../up.txt", "x:y.txt", "a/../../up.txt"].map(|name| (name, None)));
         fs::write(dir.join("a.tar"), tar).unwrap();
         let listed = names(&dir.join("a.tar"));
         assert!(
