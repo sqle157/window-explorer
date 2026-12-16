@@ -13,6 +13,8 @@ pub struct Entry {
     pub modified_ms: u64,
     /// Windows marks it hidden.
     pub hidden: bool,
+    /// Its content is not on this machine: reading it would download it.
+    pub online: bool,
 }
 
 /// Whether Windows marks what `meta` describes hidden. The system's own
@@ -22,6 +24,13 @@ pub(crate) fn hidden(meta: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     // FILE_ATTRIBUTE_HIDDEN
     meta.file_attributes() & 0x2 != 0
+}
+
+/// Whether what `meta` describes is kept online only, as OneDrive does.
+pub(crate) fn online(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS
+    meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
 }
 
 impl Entry {
@@ -42,6 +51,7 @@ impl Entry {
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as u64),
             hidden: hidden(&meta),
+            online: online(&meta),
         })
     }
 }
@@ -164,6 +174,21 @@ pub(crate) mod tests {
                 ("system.sys".to_string(), true),
             ]
         );
+    }
+
+    #[test]
+    fn a_file_kept_online_only_says_so() {
+        let dir = temp("online");
+        fs::write(dir.join("cloud.txt"), "").unwrap();
+        fs::write(dir.join("here.txt"), "").unwrap();
+        // What such a file is marked, without a cloud drive to make one.
+        mark(&dir.join("cloud.txt"), "+o");
+
+        let listing = list_dir(Some(&dir), false);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let got: Vec<(String, bool)> = listing.unwrap().entries.into_iter().map(|e| (e.name, e.online)).collect();
+        assert_eq!(got, [("cloud.txt".to_string(), true), ("here.txt".to_string(), false)]);
     }
 
     #[test]

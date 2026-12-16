@@ -52,6 +52,7 @@ const IDENTIFY_ONLY: u32 = 0x10000;
 fn entry(hit: Hit) -> Entry {
     let meta = std::fs::metadata(&hit.path).ok();
     Entry {
+        online: meta.as_ref().is_some_and(crate::listing::online),
         name: Path::new(&hit.path).file_name().map_or_else(
             || hit.path.clone(),
             |name| name.to_string_lossy().into_owned(),
@@ -294,6 +295,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(got, [false, true, false]);
+    }
+
+    #[test]
+    fn a_hit_says_whether_it_is_kept_online_only() {
+        let dir = crate::listing::tests::temp("hit-online");
+        let (here, cloud) = (dir.join("here.txt"), dir.join("cloud.txt"));
+        std::fs::write(&here, "").unwrap();
+        std::fs::write(&cloud, "").unwrap();
+        crate::listing::tests::mark(&cloud, "+o");
+        let hit = |path: &Path| Hit { path: path.to_string_lossy().into_owned(), is_dir: false };
+
+        let got = [entry(hit(&here)).online, entry(hit(&cloud)).online];
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(got, [false, true]);
     }
 
     #[test]
