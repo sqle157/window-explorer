@@ -320,6 +320,63 @@ main {
   display: flex;
 }
 
+/* Quick Look: one entry over the whole window. */
+.look {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 24px;
+  border: 0;
+  background: color-mix(in srgb, Canvas 92%, transparent);
+  color: CanvasText;
+}
+
+.look:focus {
+  outline: none;
+}
+
+.look[open] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.look::backdrop {
+  background: none;
+}
+
+/* Fitted to the window, never larger than it is. */
+.look .whole {
+  min-height: 0;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.look p {
+  margin: 0;
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: GrayText;
+}
+
+.look .name {
+  color: CanvasText;
+}
+
+.look .about {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
 .bar button[aria-pressed="true"] {
   background: var(--selected);
 }

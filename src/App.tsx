@@ -13,7 +13,7 @@ import {
 } from "react-virtuoso";
 import "./App.css";
 
-type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean };
+type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean; online?: boolean };
 /// Whether entries Windows marks hidden are listed, and the switch:
 /// one choice for the window.
 const Hidden = createContext({ shown: false, toggle: () => {} });
@@ -44,6 +44,8 @@ const THUMB_PAUSE = 120;
 // Thumbnails that could not be had, by address: not asked for again.
 // ponytail: until the app closes, as `noIcon`.
 const noThumb = new Set<string>();
+// Types shown whole in a preview: the ones the core's `content` scheme serves.
+const SHOWN = new Set("jpg jpeg png gif bmp webp avif ico".split(" "));
 // Types whose files each carry their own icon; the rest share their type's.
 const OWN_ICON = new Set(["exe", "lnk", "ico", "cur", "ani", "scr", "url", "msi", "appref-ms"]);
 // For each type, the file whose icon stands for it: the first one seen.
@@ -142,6 +144,83 @@ const icon = (entry: Entry, side: number) => (
     onError={iconFailed}
   />
 );
+
+/// What is in the entry: a picture whole, anything else its icon and what the
+/// list says of it. Give it `lookKey` as `key`, so another entry, or the same
+/// one changed on disk, starts afresh.
+function Preview({ entry }: { entry: Entry }) {
+  const [failed, setFailed] = useState(false);
+  const picture = !entry.isDir && SHOWN.has(typeOf(entry.name));
+  if (picture && !failed && !entry.online)
+    return (
+      <>
+        <img
+          className="whole"
+          alt=""
+          draggable={false}
+          src={`http://content.localhost/?path=${encodeURIComponent(entry.path)}&v=${entry.modifiedMs}`}
+          onError={() => setFailed(true)}
+        />
+        <p className="name">{entry.name}</p>
+      </>
+    );
+  const about = [
+    entry.modifiedMs ? dateFormat.format(entry.modifiedMs) : "",
+    entry.isDir ? "" : sizeFormat.format(entry.size),
+  ].filter(Boolean);
+  return (
+    <div className="about">
+      {icon(entry, PICTURE)}
+      <p className="name">{entry.name}</p>
+      {about.length > 0 && <p>{about.join(" · ")}</p>}
+      {entry.online ? (
+        <p>This file is kept online only. Open it to download it.</p>
+      ) : (
+        failed && <p>This picture cannot be shown.</p>
+      )}
+    </div>
+  );
+}
+const lookKey = (entry: Entry) => `${entry.path}|${entry.modifiedMs}`;
+
+/// The entry's preview over the window. What is behind it takes no click or
+/// key meanwhile; the arrow keys go to the list through `onArrow`.
+function QuickLook({ entry, onArrow, onClose, onGone }: {
+  entry: Entry;
+  onArrow: (e: React.KeyboardEvent) => void;
+  onClose: () => void;
+  /// It is off the screen, however it was closed.
+  onGone: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+    return onGone;
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="look"
+      aria-label={entry.name}
+      onClose={onClose}
+      // Beside what is shown.
+      onClick={(e) => e.target === e.currentTarget && onClose()}
+      onKeyDown={(e) => {
+        if (e.key.startsWith("Arrow")) return onArrow(e);
+        if (e.key !== " " && e.key !== "Escape") return;
+        e.preventDefault();
+        // Escape would also clear the search behind.
+        e.stopPropagation();
+        // Not the press that opened it, still held down.
+        if (!e.repeat) onClose();
+      }}
+    >
+      <Preview key={lookKey(entry)} entry={entry} />
+    </dialog>
+  );
+}
+/// Whether a preview is over the window: the window's own keys then wait.
+const covered = () => document.querySelector("dialog[open]") !== null;
 
 /// A column beside the tab's own: a folder above it, with the entry on the
 /// way marked, or the selected folder's contents. For looking and clicking;
@@ -295,6 +374,8 @@ function Tab({
   const walking = useRef(false);
   // The entry whose name is being edited in place, and the text so far.
   const [renaming, setRenaming] = useState<{ path: string; text: string } | null>(null);
+  // The entry the keyboard is on is shown in a preview over the window.
+  const [looking, setLooking] = useState(false);
   // A delete, rename or new folder is running: one at a time.
   const working = useRef(false);
   // The state as last drawn, for code that resumes after waiting.
@@ -853,9 +934,14 @@ function Tab({
     select(to, { shift });
   }
 
+  // The entry the keyboard is on: the one Enter, F2 and Space act on, whatever
+  // else is selected with it.
+  const current = rows.has(selected) ? entries[selected] : undefined;
+  // Nothing left to show: closed, not waiting for the next file to appear.
+  if (looking && !current) setLooking(false);
+
   function onKeyDown(e: React.KeyboardEvent) {
-    // Enter and F2 act on one entry, whatever else is selected with it.
-    const entry = rows.has(selected) ? entries[selected] : undefined;
+    const entry = current;
     if (e.key === "ArrowDown") move(across(), e.shiftKey);
     else if (e.key === "ArrowUp") move(-across(), e.shiftKey);
     else if (e.key === "ArrowRight" && mode === "grid") move(1, e.shiftKey);
@@ -877,7 +963,10 @@ function Tab({
     // With two panes Tab goes to the other one's list; Ctrl+Tab is the tabs'.
     else if (e.key === "Tab" && !e.ctrlKey && !e.altKey && onSwitch) onSwitch();
     else if (e.key === "Enter" && entry) open(entry);
-    else if (e.key === "Delete") remove();
+    else if (e.key === " " && entry && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+      // Not the press that closed the preview, still held down.
+      if (!e.repeat) setLooking(true);
+    } else if (e.key === "Delete") remove();
     else if (e.key === "F2" && entry) {
       setSelected(selected);
       setRenaming({ path: entry.path, text: entry.name });
@@ -1105,6 +1194,14 @@ function Tab({
         )}
       />
       )}
+      {looking && current && (
+        <QuickLook
+          entry={current}
+          onArrow={onKeyDown}
+          onClose={() => setLooking(false)}
+          onGone={() => scroller.current?.focus()}
+        />
+      )}
     </section>
   );
 }
@@ -1212,7 +1309,7 @@ function Pane({
     // On the window, before anything else sees the key: they work from the
     // text fields too. Only the pane with the keyboard answers.
     const onKey = (e: KeyboardEvent) => {
-      if (!keys.current.active || !e.ctrlKey || e.altKey) return;
+      if (!keys.current.active || !e.ctrlKey || e.altKey || covered()) return;
       const key = e.key.toLowerCase();
       if (key === "t" && !e.shiftKey) keys.current.add();
       else if (key === "w" && !e.shiftKey) keys.current.close(keys.current.front);
@@ -1359,7 +1456,7 @@ function App() {
     // On the window, like the tab keys.
     const onKey = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
-      if (!e.ctrlKey || e.altKey) return;
+      if (!e.ctrlKey || e.altKey || covered()) return;
       if (e.shiftKey && key === "s") setSplit((now) => !now);
       else if (!e.shiftKey && key === "h") setHidden((now) => !now);
       else return;

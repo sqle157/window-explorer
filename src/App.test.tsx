@@ -81,6 +81,23 @@ let savedSessions: unknown[];
 // Paths Windows marks hidden: `list_dir` leaves them out unless asked for
 // them, and then flags them.
 let secret: string[];
+// Paths kept online only: `list_dir` flags them.
+let online: string[];
+
+// The test page has no modal dialogs: opening one gives it the keyboard, and
+// closing it gives the keyboard back, as the browser does.
+let before: Element | null;
+HTMLDialogElement.prototype.showModal = function () {
+  before = document.activeElement;
+  this.setAttribute("open", "");
+  this.tabIndex = -1;
+  this.focus();
+};
+HTMLDialogElement.prototype.close = function () {
+  this.removeAttribute("open");
+  (before as HTMLElement | null)?.focus();
+  this.dispatchEvent(new Event("close"));
+};
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("\\"));
@@ -109,6 +126,7 @@ beforeEach(() => {
   sessionFails = null;
   savedSessions = [];
   secret = [];
+  online = [];
   mockIPC(
     async (cmd, args) => {
     if (cmd === "watch") {
@@ -195,7 +213,7 @@ beforeEach(() => {
     const here = path ?? HOME;
     const arrived = pastedInto.includes(here) ? [file("pasted.txt", `${here}\\pasted.txt`)] : [];
     const others = outside.filter((o) => parentOf(o) === here).map((o) => ({ ...file(baseName(o), o), modifiedMs: changed[o] ?? 0 }));
-    const all = [...others, ...fresh, ...shown, ...arrived].map((e) => ({ ...e, hidden: secret.includes(e.path) }));
+    const all = [...others, ...fresh, ...shown, ...arrived].map((e) => ({ ...e, hidden: secret.includes(e.path), online: online.includes(e.path) }));
     return { ...listing, entries: (args as { hidden?: boolean }).hidden ? all : all.filter((e) => !e.hidden) };
     },
     { shouldMockEvents: true },
@@ -3470,4 +3488,235 @@ test("Ctrl+H while renaming ends the rename and leaves the keyboard in the list"
   await screen.findByText("desktop.ini");
   expect(screen.queryByLabelText("New name")).toBeNull();
   expect(document.activeElement).toBe(filesList());
+});
+
+// Quick Look: Space shows what is in the selected file, over the window.
+
+const looking = () => screen.queryByRole("dialog");
+/** The file whose content the preview asks the core for; null if it asks for none. */
+const lookedAt = () => {
+  const asked = [...looking()!.querySelectorAll("img")].map((img) => new URL(img.src)).filter((url) => url.host === "content.localhost");
+  return asked.length ? asked[0].searchParams.get("path") : null;
+};
+
+/** The home folder with `names` in it, the first one selected and the list with the keyboard. */
+async function look(...names: string[]) {
+  outside = names.map((name) => `${HOME}\\${name}`);
+  const user = start();
+  await user.click(await screen.findByText(names[0]));
+  filesList().focus();
+  return user;
+}
+
+test("Space shows the selected picture over the window", async () => {
+  changed[`${HOME}\\sea & sun.jpg`] = 1700000000000;
+  const user = await look("sea & sun.jpg", "b.png");
+  expect(looking()).toBeNull();
+
+  await user.keyboard(" ");
+
+  expect(screen.getByRole("dialog", { name: "sea & sun.jpg" })).toBeTruthy();
+  expect(lookedAt()).toBe(`${HOME}\\sea & sun.jpg`);
+  expect(new URL(looking()!.querySelector("img")!.src).searchParams.get("v")).toBe("1700000000000");
+  expect(within(looking()!).getByText("sea & sun.jpg")).toBeTruthy();
+});
+
+test.each([" ", "{Escape}"])("the key '%s' closes the preview and gives the list the keyboard", async (key) => {
+  const user = await look("a.jpg", "b.png");
+  await user.keyboard("{ArrowDown} ");
+  expect(lookedAt()).toBe(`${HOME}\\b.png`);
+
+  await user.keyboard(key);
+
+  expect(looking()).toBeNull();
+  expect(document.activeElement).toBe(filesList());
+  expect(picked()).toEqual(["b.png"]);
+});
+
+test("Escape in the preview keeps the search", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "rep");
+  await user.click(await screen.findByText("report.txt"));
+  filesList().focus();
+  await user.keyboard(" ");
+  expect(looking()).toBeTruthy();
+
+  await user.keyboard("{Escape}");
+
+  expect(looking()).toBeNull();
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("rep");
+  expect(screen.getByText("report.txt")).toBeTruthy();
+});
+
+test("the arrow keys move the selection and the preview follows", async () => {
+  const user = await look("a.jpg", "b.png", "c.gif");
+  await user.keyboard(" ");
+
+  await user.keyboard("{ArrowDown}");
+  expect(lookedAt()).toBe(`${HOME}\\b.png`);
+  expect(picked()).toEqual(["b.png"]);
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(screen.getByRole("dialog", { name: "Docs" })).toBeTruthy();
+  await user.keyboard("{ArrowUp}");
+  expect(lookedAt()).toBe(`${HOME}\\c.gif`);
+});
+
+test("in the grid the arrow keys move the preview by cell and by row", async () => {
+  const user = await gridWith("a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "f.jpg");
+  await user.click(cell("a.jpg"));
+  filesList().focus();
+  await user.keyboard(" ");
+
+  await user.keyboard("{ArrowRight}");
+  expect(lookedAt()).toBe(`${HOME}\\b.jpg`);
+  await user.keyboard("{ArrowDown}");
+  expect(lookedAt()).toBe(`${HOME}\\f.jpg`);
+  expect(gridPicked()).toEqual(["f.jpg"]);
+});
+
+test("while the preview is open no other key acts on files, tabs or views", async () => {
+  const user = await look("a.jpg", "b.png");
+  await user.keyboard(" ");
+  const so = calls.length;
+
+  await user.keyboard("{Delete}{F2}{Enter}{Backspace}");
+  await user.keyboard("{Control>}vxcatw2h{/Control}{Control>}{Shift>}nscx{/Shift}{/Control}");
+
+  expect(calls.length).toBe(so);
+  expect(screen.queryByLabelText("New name")).toBeNull();
+  expect(tabNames()).toHaveLength(1);
+  expect(rightPane()).toBeNull();
+  expect(asGrid()).toBe(false);
+  expect(lookedAt()).toBe(`${HOME}\\a.jpg`);
+});
+
+test("F5 lists the folder again while the preview is open", async () => {
+  const user = await look("a.jpg");
+  await user.keyboard(" ");
+  const so = listings();
+
+  await user.keyboard("{F5}");
+
+  await waitFor(() => expect(listings()).toBe(so + 1));
+  expect(lookedAt()).toBe(`${HOME}\\a.jpg`);
+});
+
+test("Space types a space in the rename, address and search fields", async () => {
+  const user = await look("a.jpg");
+  await user.keyboard("{F2}");
+  await user.keyboard("x y");
+  expect(field().value).toBe("x y.jpg");
+  await user.keyboard("{Escape}");
+  await user.type(screen.getByLabelText("Address"), " z");
+  expect(address()).toBe(`${HOME} z`);
+  await user.type(screen.getByLabelText("Search"), "p q");
+  expect((screen.getByLabelText("Search") as HTMLInputElement).value).toBe("p q");
+
+  expect(looking()).toBeNull();
+});
+
+test("a file of a type not previewed shows its icon, name, size and date", async () => {
+  changed[`${HOME}\\all.zip`] = 1700000000000;
+  const user = await look("all.zip");
+
+  await user.keyboard(" ");
+
+  expect(lookedAt()).toBeNull();
+  const img = looking()!.querySelector("img")!;
+  expect(new URL(img.src).host).toBe("icon.localhost");
+  expect(looking()!.textContent).toContain("all.zip");
+  // As the list shows them.
+  const [, date, size] = [...document.querySelectorAll("tr.selected td")].map((td) => td.textContent!);
+  expect(size).not.toBe("");
+  expect(looking()!.textContent).toContain(date);
+  expect(looking()!.textContent).toContain(size);
+});
+
+test("a folder shows its icon and name, and no size", async () => {
+  const user = start();
+  await user.click(await screen.findByText("Docs"));
+  filesList().focus();
+
+  await user.keyboard(" ");
+
+  expect(lookedAt()).toBeNull();
+  expect(new URL(looking()!.querySelector("img")!.src).searchParams.get("path")).toBe(`${HOME}\\Docs`);
+  expect(looking()!.textContent).toBe("Docs");
+});
+
+test("a picture that fails to load says so, and the next one is tried", async () => {
+  const user = await look("torn.jpg", "b.png");
+  await user.keyboard(" ");
+
+  fireEvent.error(looking()!.querySelector("img")!);
+
+  expect(lookedAt()).toBeNull();
+  expect(looking()!.textContent).toContain("cannot be shown");
+  await user.keyboard("{ArrowDown}");
+  expect(lookedAt()).toBe(`${HOME}\\b.png`);
+  expect(looking()!.textContent).not.toContain("cannot be shown");
+});
+
+test("a picture changed on disk is shown anew", async () => {
+  const path = `${HOME}\\a.jpg`;
+  changed[path] = 1000;
+  const user = await look("a.jpg");
+  await user.keyboard(" ");
+  fireEvent.error(looking()!.querySelector("img")!);
+  expect(lookedAt()).toBeNull();
+
+  changed[path] = 2000;
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(lookedAt()).toBe(path));
+});
+
+test("a file kept online only is not asked for, and the preview says why", async () => {
+  online = [`${HOME}\\cloud.jpg`];
+  const user = await look("cloud.jpg");
+
+  await user.keyboard(" ");
+
+  expect(lookedAt()).toBeNull();
+  expect(looking()!.textContent).toContain("online only");
+});
+
+test("holding Space opens the preview once", async () => {
+  await look("a.jpg");
+
+  fireEvent.keyDown(filesList(), { key: " " });
+  fireEvent.keyDown(looking()!, { key: " ", repeat: true });
+  expect(looking()).toBeTruthy();
+  fireEvent.keyDown(looking()!, { key: " " });
+  expect(looking()).toBeNull();
+  fireEvent.keyDown(filesList(), { key: " ", repeat: true });
+  expect(looking()).toBeNull();
+});
+
+test("the preview closes when nothing is left to show, and stays closed", async () => {
+  const user = await look("a.jpg");
+  await user.keyboard(" ");
+  expect(looking()).toBeTruthy();
+
+  gone = [`${HOME}\\Docs`, `${HOME}\\notes.txt`];
+  outside = [];
+  await emit("folder-changed", HOME);
+
+  await waitFor(() => expect(looking()).toBeNull());
+  expect(document.activeElement).toBe(filesList());
+  outside = [`${HOME}\\b.jpg`];
+  await emit("folder-changed", HOME);
+  await screen.findByText("b.jpg");
+  expect(looking()).toBeNull();
+});
+
+test("a click beside the picture closes the preview, one on it does not", async () => {
+  const user = await look("a.jpg");
+  await user.keyboard(" ");
+
+  await user.click(looking()!.querySelector("img")!);
+  expect(looking()).toBeTruthy();
+  await user.click(looking()!);
+  expect(looking()).toBeNull();
 });
