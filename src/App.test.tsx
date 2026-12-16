@@ -4275,14 +4275,16 @@ test("the Preview button opens and closes the pane, and the list keeps the keybo
   expect(document.activeElement).toBe(filesList());
 });
 
-test("Alt+P in the address field opens the pane and types nothing", async () => {
+test("Alt+P in the address field opens the pane once, however long it is held, and types nothing", async () => {
   const user = await look("a.jpg");
   await user.click(screen.getByLabelText("Address"));
 
-  await previewKey(user);
+  for (const repeat of [false, true]) {
+    const typed = fireEvent.keyDown(screen.getByLabelText("Address"), { key: "p", altKey: true, repeat });
+    expect(typed).toBe(false);
+  }
 
   await showsBeside(`${HOME}\\a.jpg`);
-  expect(address()).toBe(HOME);
   expect(document.activeElement).toBe(screen.getByLabelText("Address"));
 });
 
@@ -4364,6 +4366,45 @@ test("the list has the keyboard when the text that had it goes", async () => {
   expect(document.activeElement).toBe(filesList());
 });
 
+test("the list has the keyboard when the player that had it goes", async () => {
+  await lookBeside("a.mp4", "b.jpg");
+  await showsBeside(`${HOME}\\a.mp4`);
+  const video = beside()!.querySelector("video")!;
+  // A click gives a real player the keyboard.
+  video.tabIndex = -1;
+  video.focus();
+
+  gone = [`${HOME}\\a.mp4`];
+  outside = [`${HOME}\\b.jpg`];
+  await emit("folder-changed", HOME);
+
+  await showsBeside(`${HOME}\\b.jpg`);
+  expect(document.activeElement).toBe(filesList());
+});
+
+test("Escape in a full-screen video beside the files leaves full screen only", async () => {
+  const user = await lookBeside("a.mp4");
+  await showsBeside(`${HOME}\\a.mp4`);
+  const video = beside()!.querySelector("video")!;
+  video.tabIndex = -1;
+  video.focus();
+  let full: Element | null = video;
+  const exitFullscreen = vi.fn(async () => void (full = null));
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => full });
+  Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exitFullscreen });
+  try {
+    await user.keyboard("{Escape}");
+    expect(exitFullscreen).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(video);
+
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(filesList());
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(document, "exitFullscreen");
+  }
+});
+
 test("the list has the keyboard when the text that had it is emptied, or the pane is closed", async () => {
   const path = `${HOME}\\a.txt`;
   const { user, shown } = await readBeside("a.txt", "one");
@@ -4387,19 +4428,22 @@ test("the list has the keyboard when the text that had it is emptied, or the pan
 
 test("of two panes the preview shows the active one's file, and a click in it changes neither", async () => {
   texts[`${HOME}\\a.txt`] = { text: "one", cut: false };
-  const user = await look("a.txt", "b.jpg");
+  const user = await look("b.jpg", "a.txt");
   await splitKey(user);
   await pane("Right").findByText("b.jpg");
+  // The left one is on b.jpg.
   await user.click(pane("Right").getByText("a.txt"));
   await user.click(screen.getByRole("button", { name: "Preview" }));
   await waitFor(() => expect(beside()!.querySelector("pre")).toBeTruthy());
 
   await user.click(beside()!.querySelector("pre")!);
   expect(rightPane()!.className).toContain("active");
-  await user.click(pane("Left").getByText("b.jpg"));
 
+  // Not on anything that takes the keyboard.
+  fireEvent.mouseDown(pane("Left").getByRole("tablist"));
   await showsBeside(`${HOME}\\b.jpg`);
   expect(beside()!.querySelector("pre")).toBeNull();
+  expect(rightPane()!.className).not.toContain("active");
 });
 
 test("the preview shows what is selected in the tab in front, search hits included", async () => {
@@ -4442,6 +4486,8 @@ test("the pane says so when nothing is selected", async () => {
   await emit("folder-changed", HOME);
 
   await waitFor(() => expect(beside()!.textContent).toBe("Nothing is selected."));
+  await user.click(screen.getByText("Nothing is selected."));
+  expect(document.activeElement).toBe(filesList());
   await previewKey(user);
   expect(beside()).toBeNull();
 });

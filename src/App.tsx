@@ -408,22 +408,7 @@ function Beside({ entry, onBack }: { entry: Entry; onBack: () => void }) {
       window.removeEventListener("blur", onBlur);
     };
   }, []);
-  return (
-    <div
-      className="beside"
-      tabIndex={-1}
-      // Nothing in it to type to: what was meant is the list.
-      onFocus={(e) => e.target === e.currentTarget && onBack()}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
-        // It would also clear the search.
-        e.stopPropagation();
-        onBack();
-      }}
-    >
-      <Preview key={lookKey(shown)} entry={shown} beside />
-    </div>
-  );
+  return <Preview key={lookKey(shown)} entry={shown} beside />;
 }
 
 /// A column beside the tab's own: a folder above it, with the entry on the
@@ -1215,6 +1200,12 @@ function Tab({
       entry.name
     );
 
+  /// The keyboard back from the preview, unless the other pane was turned to.
+  function toList() {
+    const list = scroller.current;
+    if (list?.closest(".pane.active")) list.focus();
+  }
+
   return (
     <section role="tabpanel" hidden={!active} onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
       <div className="bar">
@@ -1415,7 +1406,22 @@ function Tab({
         // Not behind Quick Look: a video would play twice.
         !looking &&
         createPortal(
-          current ? <Beside entry={current} onBack={() => scroller.current?.focus()} /> : <p>Nothing is selected.</p>,
+          <div
+            className="beside"
+            tabIndex={-1}
+            // Nothing in it to type to: what was meant is the list.
+            onFocus={(e) => e.target === e.currentTarget && toList()}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              // It would also clear the search.
+              e.stopPropagation();
+              // Out of a player's full screen first.
+              if (document.fullscreenElement) void document.exitFullscreen();
+              else toList();
+            }}
+          >
+            {current ? <Beside entry={current} onBack={toList} /> : <p>Nothing is selected.</p>}
+          </div>,
           preview,
         )}
     </section>
@@ -1699,8 +1705,10 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
       if (covered()) return;
-      if (e.altKey && !e.ctrlKey && !e.shiftKey && key === "p") setPreviewing((now) => !now);
-      else if (!e.ctrlKey || e.altKey) return;
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && key === "p") {
+        // Not again while it is held.
+        if (!e.repeat) setPreviewing((now) => !now);
+      } else if (!e.ctrlKey || e.altKey) return;
       else if (e.shiftKey && key === "s") setSplit((now) => !now);
       else if (!e.shiftKey && key === "h") setHidden((now) => !now);
       else return;
