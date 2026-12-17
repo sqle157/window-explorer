@@ -1018,7 +1018,7 @@ Checked in the running app: a session file from before the field; the pane open,
 
 ## Milestone 6: extras
 
-Done when: in the running app Enter on a zip, 7z, rar or tar shows what is in it like a folder, and its files can be looked at, opened and copied out; with the window closed, Alt+Space in any program opens a small box that finds a file on any drive and opens it; and Win+E brings up this app until it is switched off again.
+Done when: in the running app Enter on a zip, 7z, rar or tar shows what is in it like a folder, and its files can be looked at, opened and copied out; with the window closed, Alt+Space in any program opens a small box that finds a file on any drive and opens it; and Win+E brings up this app, while it runs, until that is switched off again.
 
 Decided with the user (2026-12-16): the hotkey opens a small search box of its own, not the window; closing the window leaves the app in the tray, and it does not start with Windows; archives are read only.
 
@@ -1044,14 +1044,14 @@ Through the shell's own objects, from a script, Windows 11 build 26300:
 
 A zip of 200 files opened in 0.2 s; **one of 50,000 files took 11 s the first time**, and one folder of it 21 ms after that. A zip cut short opened as an empty folder, with no error. No `rar` was at hand. `tar.exe`, which also comes with Windows, listed the 50,000 in 0.5 s, but skipped every name with a letter such as `ả`.
 
-Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`, `shell\opennewwindow\command`) that a user's own registry entry can stand in front of, without administrator rights. That this still works on this build is **not checked**: it means writing to the registry.
+Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`, `shell\opennewwindow\command`) that a user's own registry entry can stand in front of, without administrator rights. Tried in slice 6: this build ignores it.
 
 ### Decisions that are expensive to reverse
 
 1. **Archives are read by the Windows shell**, through the same interfaces that copy and delete files here, not by libraries of our own. No dependency, the formats Explorer has, its password and damage handling, and the mark of a downloaded file kept. Trade-off: it is slow to open a very large zip, and what it cannot do, we cannot do. Reading is behind one module, so a library for zip alone could take over there.
 2. **A path into an archive is written as Windows writes it**, `C:\a.zip\folder\file`, in the address field, the history and the session file. The core finds where the archive ends by looking for the part that is a file. Trade-off: every command that takes a path has to decide about such a one. Those that change something refuse it.
 3. **The app outlives its window.** Closing hides it, with its tabs; the tray icon shows it or quits. Trade-off: about 500 MB stay in use, most of it the index, for a box that answers at once. The indexer stays query-only and ends when the app does, as now.
-4. **Win+E is one key in the user's own part of the registry**, written only when the user switches it on in the tray menu and removed when they switch it off. Whether it is on is read from there, so there is no settings file. Trade-off: if the app's file is moved or deleted while it is on, Win+E does nothing until the entry is removed; how to do that by hand is written down in the slice.
+4. **Win+E is caught by a keyboard hook while the app runs**, switched on and off in the tray menu. It was to be a key in the registry, which Windows turned out to ignore (slice 6). Trade-off: Win+E cannot start the app, and every key typed passes through the app while it is on; nothing is left behind when the app ends.
 
 ### Slices
 
@@ -1062,7 +1062,7 @@ Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`,
 | 3 | Copying out of an archive | 1 | done, see "Slice 3: copying out of an archive" |
 | 4 | The app stays in the tray | — | done, see "Slice 4: the app stays in the tray" |
 | 5 | The search box on Alt+Space | 4 | done, see "Slice 5: the search box on Alt+Space" |
-| 6 | Win+E | 4 | next |
+| 6 | Win+E | 4 | done, see "Slice 6: Win+E" |
 
 Slice 1 comes first: every archive slice rests on the shell being usable from the core, and fast enough. It starts by measuring that from Rust, for a zip of 50,000 files and for a `rar`. If a zip of some thousand files takes over a second, zip gets a library, weighed there; the other formats stay with the shell. Slice 6 starts by trying the registry entry by hand, which needs the user's yes; if this build ignores it, the choice is between catching the key while the app runs and dropping the slice.
 
@@ -1093,7 +1093,7 @@ Slice 1 comes first: every archive slice rests on the shell being usable from th
 **4–6, one line each until they are next:**
 - **4. The app stays in the tray** — closing the window hides it with its tabs and stops what plays; a click on the tray icon, or starting the app again, brings it back as it was; Quit in its menu ends the app and the indexer; signing out is not held up.
 - **5. The search box on Alt+Space** — a small window over any program, the keyboard in it; hits from all drives as one types; Enter opens, Ctrl+Enter shows the file in the app, Escape or a click elsewhere closes; the key taken by another program is said, not fatal.
-- **6. Win+E** — a tray menu entry that switches it on and off; on, Win+E brings the window up, starting the app if it is not running; off, Windows' Explorer is back as it was, no trace left in the registry.
+- **6. Win+E** — a tray menu entry that switches it on and off; on, Win+E brings the window up while the app runs; off, Windows' Explorer is back as it was.
 
 ### Slice 1: an archive opens as a folder (2026-12-16)
 
@@ -1195,6 +1195,22 @@ Two faults only the real app showed, not the tests:
 - The list of a tab just opened has no height for its first four or so frames, and measures with a row that looks like the selected one. The jump to the selected row repeats until the list can scroll. No test covers this: the test page has no layout.
 
 Not checked: a second screen with another scale, and an input method's list of candidates.
+
+### Slice 6: Win+E (2026-12-17)
+
+"Win+E opens this app" in the tray menu, off at first. On, Win+E brings the window forward as it was left, in place of Windows' Explorer. The choice holds for the next start.
+
+**The registry entry was tried first, with the user's yes, and does not work here.** On Windows 11 26300.10251 an entry of the user's own at `HKCU\Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command` was ignored by Win+E, pressed once about three seconds after it was written; starting `explorer.exe` with no folder did follow it. The entry was removed.
+
+- **A low-level keyboard hook** (`WH_KEYBOARD_LL`), since Windows does not give Win+E to `RegisterHotKey`. It is there only while the entry is on, on a thread of its own: every key typed waits for it. It looks at E and at Win, Shift, Ctrl and Alt, and keeps and writes nothing.
+- **Win is masked** by a key that means nothing (0xE8). Without the E, Windows saw Win pressed alone and opened the Start menu.
+- **`device_event_filter(Always)`.** The window library listens to the keyboard itself, and the hook got nothing while the app's own window was in front. The app uses none of those events.
+- **An E is whose it was as it went down**, until it is up. Otherwise a program where E was held when Win was pressed would never hear of its release.
+- **The choice is an empty file, `win-e`**, beside `session.json`: there means on. It follows what came of the switch, not what was asked.
+
+Known limits: without the app running, or with a program running as administrator in front, Win+E opens Windows' Explorer. Windows drops a hook that answers too slowly, without telling; off and on again sets it anew.
+
+Checked in the real app with real key presses: from behind, the tray, minimised, with the app in front and over the search box, the window is in front after 125 to 172 ms, with no Explorer window and no Start menu; typing, Win+Shift+E, Win+D, Alt+Space and Ctrl+T as before; off, and after Quit, Windows' Explorer; still on after a restart. Not checked: a program running as administrator in front, and a hook dropped by Windows.
 
 ## Deferred
 
