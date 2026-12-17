@@ -1258,8 +1258,8 @@ The session file gets one more list per pane, beside `views`. Older files load w
 | 2 | The order is kept in the session | 1 | done, see "Slice 2: the order is kept in the session" |
 | 3 | Dragging files in | — | done, see "Slice 3: dragging files in" |
 | 4 | Dragging files out, and between panes | 3 | done, see "Slice 4: dragging files out" |
-| 5 | A menu on the right click | — | next |
-| 6 | Windows' own menu | 5 | |
+| 5 | A menu on the right click | — | done, see "Slice 5: a menu on the right click" |
+| 6 | Windows' own menu | 5 | next |
 | 7 | Installed under `Program Files` | — | |
 
 The riskiest unknown is in slice 4: whether a drag started by the core, off a mouse press that WebView2 has, runs without holding up the window. Slice 3 therefore starts with a throwaway try of both directions. If a drag out does not work, slice 4 is cut to what does, and `send`'s keys stay the way between panes. Slices 1, 2, 5, 6 and 7 do not depend on the answer, which is why sorting can come first.
@@ -1385,6 +1385,27 @@ The entries selected are dragged with the mouse, from any of the three views, in
 Left out: dragging from the columns above and beside the tab's own, with the right button, and selecting by drawing a box. Search hits moved away by a drag stay listed until the next search.
 
 Checked in the running app with real drags: one and two files into Explorer, with Ctrl, 3,000 onto a row, 80 MB out of a zip, a search hit; one into the other pane on another drive and back with Shift, onto a row, where it is already, out of a zip; Escape over Explorer, over a pane and with hits shown, which stay; 3 px, a double click, quick flicks. Not checked: programs other than Explorer, a screen scaled to other than 100%, a mouse with its buttons swapped.
+
+### Slice 5: a menu on the right click (2026-12-17)
+
+| Where | On offer |
+|---|---|
+| One entry, also a search hit | Open, Cut, Copy, Rename, Delete |
+| Several | Cut, Copy, Delete, for all of them |
+| Beside the entries | Paste, New folder, Refresh |
+| In an archive | Open, Copy; beside the entries Refresh |
+| Beside search hits, or in the columns of other folders | no menu |
+
+- **Windows' native menu, opened by the page** (`@tauri-apps/api/menu`), weighed against one drawn by the page: it reaches beyond the window, has the keyboard and screen readers built in, and slice 6 needs a native one. It took no Rust and no permission that was not there. Trade-off: Windows' looks, light also over the dark window.
+- **Each entry calls what its key calls** (`choose` in `Tab`), on the tab as last drawn. If what was selected has changed since the menu was opened, nothing is done and the pane says so: Delete would otherwise fall on the next file.
+- **One menu call at a time, in the whole window** (`lastMenu`). Tauri's `popup` holds the lock on the page's menus until the menu closes, and making or releasing one waits for that lock on the window's own thread: the first build released the last menu while the next one opened, and the window hung for good. A menu is released before the next one is made, and not earlier, since a choice is reported after its menu has closed.
+- **The list is not drawn again while a menu is open**; commands are answered. A file deleted meanwhile is thus still the one the choice is for, and the core refuses it.
+- **The menu key and Shift+F10** open it at the selected entry.
+- **Text fields keep the web view's own menu**, to paste into; so do the tabs and the bar.
+
+Left out: Open for several entries (Enter opens one), greying out Paste when the clipboard holds no files, a menu on tabs.
+
+Checked in the running app with a real mouse and keys: on an entry, two entries, beside them, in an archive and below the window's edge; Escape and a click elsewhere, then the arrow keys; Rename, Copy, Open, Paste, New folder, Delete and Refresh chosen by their letters; Shift+F10 and the menu key; a file deleted by another program meanwhile. Not checked there: Cut, search hits, the grid and the columns, a screen scaled to other than 100%.
 
 ## Deferred
 
