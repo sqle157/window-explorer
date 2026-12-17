@@ -15,7 +15,7 @@ import {
 import type { Ask, Coloured, Piece } from "./colour";
 import "./App.css";
 
-type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean; online?: boolean; packed?: boolean };
+export type Entry = { name: string; path: string; isDir: boolean; size: number; modifiedMs: number; hidden?: boolean; online?: boolean; packed?: boolean };
 /// Whether entries Windows marks hidden are listed, and the switch:
 /// one choice for the window.
 const Hidden = createContext({ shown: false, toggle: () => {} });
@@ -25,7 +25,7 @@ type Listing = { path: string; parent: string | null; packed?: boolean; entries:
 const ARCHIVES = /\.(zip|7z|rar|tar|tgz|tar\.gz)$/i;
 /// Whether the entry is gone into rather than opened. An archive in an archive
 /// is not: Windows does not look into it.
-const enters = (entry: Entry) => entry.isDir || (!entry.packed && ARCHIVES.test(entry.name));
+export const enters = (entry: Entry) => entry.isDir || (!entry.packed && ARCHIVES.test(entry.name));
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
 /// How a tab shows its entries.
@@ -166,7 +166,7 @@ function Picture({ entry }: { entry: Entry }) {
 }
 
 /// The entry's icon, `side` pixels wide.
-const icon = (entry: Entry, side: number) => (
+export const icon = (entry: Entry, side: number) => (
   <img
     className="icon"
     alt=""
@@ -531,7 +531,7 @@ const columnComponents: Components<Entry, RowContext> = {
 };
 
 /// The folder above `path`, going by its text alone; null above a drive.
-function above(path: string): string | null {
+export function above(path: string): string | null {
   const trimmed = path.replace(/\\+$/, "");
   const up = trimmed.slice(0, Math.max(0, trimmed.lastIndexOf("\\")));
   if (/^[A-Za-z]:$/.test(up)) return `${up}\\`;
@@ -546,6 +546,7 @@ function Tab({
   id,
   pane,
   start,
+  at,
   active,
   other,
   onSwitch,
@@ -557,6 +558,8 @@ function Tab({
   id: number;
   pane: number;
   start: string | null;
+  /// The path of the entry selected in it at first, if not the first one.
+  at?: string;
   /// In front in its pane.
   active: boolean;
   /// The folder in front in the other pane, if there is one.
@@ -642,6 +645,27 @@ function Tab({
     else if (top + CELL.height > list.scrollTop + list.clientHeight) list.scrollTop = top + CELL.height - list.clientHeight;
   }
 
+  // The row an opened folder is to show, once its entries are drawn: it may be
+  // far down.
+  const landing = useRef<number | null>(null);
+  useEffect(() => {
+    const row = landing.current;
+    landing.current = null;
+    if (row === null) return;
+    let frame = 0;
+    // Until the row is drawn: the list of a tab just opened has no size to
+    // scroll in for its first frames, and measures with a row that looks like
+    // the selected one. Not for ever: a short list never scrolls.
+    const land = (tries: number) => {
+      reveal(row);
+      const list = scroller.current;
+      const landed = list && list.scrollHeight > list.clientHeight && list.querySelector(".selected");
+      if (tries > 0 && !landed) frame = requestAnimationFrame(() => land(tries - 1));
+    };
+    land(30);
+    return () => cancelAnimationFrame(frame);
+  }, [listing]);
+
   // Another view: its list takes the keyboard the old one had. Not at the
   // start, when nothing has changed yet. (It starts at the selected entry by
   // `initialTopMostItemIndex`: a list just made has no size to scroll in yet.)
@@ -676,6 +700,7 @@ function Tab({
       view.current = { listing: next, selected: row, picked: null };
       setAddress(next.path);
       setSelected(row);
+      landing.current = at === undefined ? null : row;
       setError(null);
       // Not a search being cleared: the row selected above is kept.
       searched.current = "";
@@ -703,7 +728,7 @@ function Tab({
       for (let path = start; ; path = above(path)) {
         const mine = latest.current + 1;
         // Stops, too, when another folder was asked for meanwhile.
-        if ((await go(path, true, path !== null)) || latest.current !== mine || path === null) return;
+        if ((await go(path, true, path !== null, at)) || latest.current !== mine || path === null) return;
       }
     })();
   }, []);
@@ -1476,7 +1501,7 @@ function Tab({
   );
 }
 
-type Open = { id: number; start: string | null; path: string | null; view: View };
+type Open = { id: number; start: string | null; at?: string; path: string | null; view: View };
 /// A pane as the session keeps it: each tab's folder and, in the same order,
 /// its view; and the tab in front.
 type Kept = { tabs: (string | null)[]; views: View[]; front: number };
@@ -1542,14 +1567,15 @@ function Pane({
   const [front, setFront] = useState(() => tabs[first?.front ?? 0].id);
   const panels = useRef<HTMLDivElement>(null);
 
-  /// A new tab at the end, on the folder the tab in front is in and in its view.
-  function add() {
+  /// A new tab at the end, in the view of the tab in front: on that one's
+  /// folder, or on `folder` with the entry `at` selected.
+  function add(folder?: string, at?: string) {
     const id = ids.current++;
     // From the list as it will be, not as last drawn: a tab may just have
     // reported its folder.
     setTabs((all) => {
       const from = all.find((tab) => tab.id === front);
-      return [...all, { id, start: from?.path ?? null, path: null, view: from?.view ?? "details" }];
+      return [...all, { id, start: folder ?? from?.path ?? null, at, path: null, view: from?.view ?? "details" }];
     });
     setFront(id);
   }
@@ -1601,7 +1627,15 @@ function Pane({
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey, true);
+    // The search box asks for an entry to be shown.
+    const asked = listen<[string, string | null]>("show-entry", ({ payload: [folder, at] }) => {
+      if (!keys.current.active) return;
+      // Quick Look would stay over it.
+      document.querySelector<HTMLDialogElement>("dialog[open]")?.close();
+      keys.current.add(folder, at ?? undefined);
+    });
     return () => {
+      asked.then((stop) => stop());
       window.removeEventListener("keydown", onKey, true);
       // The pane is closing: the core stops watching for it.
       invoke("unwatch", { pane }).catch(() => {});
@@ -1648,7 +1682,7 @@ function Pane({
             </button>
           </span>
         ))}
-        <button aria-label="New tab" onClick={add}>
+        <button aria-label="New tab" onClick={() => add()}>
           +
         </button>
         {onSplit && (
@@ -1678,6 +1712,7 @@ function Pane({
             id={tab.id}
             pane={pane}
             start={tab.start}
+            at={tab.at}
             active={tab.id === front}
             other={other}
             onSwitch={onSwitch}

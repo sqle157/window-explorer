@@ -214,7 +214,8 @@ main {
 }
 
 /* A hidden entry, when those are shown: icon and name alike. */
-.files .faint {
+.files .faint,
+.finder .faint {
   opacity: 0.5;
 }
 
@@ -495,4 +496,71 @@ main > .pane {
   .files :is(th, td):nth-child(2) {
     display: none;
   }
+}
+
+/* The search box: a window of its own, without a frame. */
+.finder {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+}
+
+.finder input {
+  font: inherit;
+  font-size: 18px;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  outline: none;
+  padding: 14px 16px;
+}
+
+.finder ul {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+}
+
+.finder .hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.finder .hit:hover {
+  background: var(--hover);
+}
+
+.finder .hit.selected {
+  background: var(--selected);
+}
+
+.finder .hit .name {
+  flex: none;
+  max-width: 60%;
+}
+
+.finder .hit span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finder .hit .where,
+.finder footer {
+  color: GrayText;
+}
+
+.finder footer {
+  border-top: 1px solid var(--line);
+  padding: 6px 16px;
 }

@@ -4968,3 +4968,55 @@ test("an answer for the archive before it was replaced comes too late", async ()
     disk[ZIP] = kept;
   }
 });
+
+test("going up brings the folder left into view in a long list", async () => {
+  outside = Array.from({ length: 200 }, (_, n) => `${HOME}\\${n}.txt`);
+  session = { split: false, active: 0, hidden: false, preview: false, panes: [{ tabs: [`${HOME}\\Docs`], views: ["grid"], front: 0 }] };
+  const user = start();
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+
+  await user.click(screen.getByText("Up"));
+
+  await waitFor(() => expect(address()).toBe(HOME));
+  await waitFor(() => expect(filesList().scrollTop).toBeGreaterThan(0));
+});
+
+/// The search box asks for an entry to be shown.
+const askFor = (folder: string, at: string | null) => act(() => emit("show-entry", [folder, at]));
+
+test("an entry asked for shows selected in a tab of its own", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+
+  await askFor(HOME, `${HOME}\\notes.txt`);
+
+  const front = () => within(document.querySelector<HTMLElement>("section:not([hidden])")!);
+  await waitFor(() => expect(front().getByText("notes.txt").closest("tr")!.className).toBe("selected"));
+  expect((front().getByLabelText("Address") as HTMLInputElement).value).toBe(HOME);
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Docs", "me"]);
+  expect(document.activeElement).toBe(front().getByLabelText("Files"));
+});
+
+test("with two panes an entry asked for shows in the active one only", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.keyboard("{Control>}{Shift>}s{/Shift}{/Control}");
+  await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+
+  await askFor(`${HOME}\\Docs`, null);
+
+  await waitFor(() => expect(within(screen.getByRole("group", { name: "Right pane" })).getAllByRole("tab")).toHaveLength(2));
+  expect(within(screen.getByRole("group", { name: "Left pane" })).getAllByRole("tab")).toHaveLength(1);
+});
+
+test("Quick Look closes when another entry is asked for", async () => {
+  const user = await look("film.mp4");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\film.mp4`);
+
+  await askFor(`${HOME}\\Docs`, null);
+
+  await waitFor(() => expect(looking()).toBeNull());
+  await waitFor(() => expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["me", "Docs"]));
+});
