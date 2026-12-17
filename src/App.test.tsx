@@ -4347,6 +4347,52 @@ test.each(["film.mp4", "song.mp3"])("%s beside the files waits to be played", as
   expect([player.controls, player.autoplay]).toEqual([true, false]);
 });
 
+/// The window goes to the tray, or comes back from it.
+const inTray = (hidden: boolean) => {
+  Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+  fireEvent(document, new Event("visibilitychange"));
+};
+afterEach(() => void Reflect.deleteProperty(document, "hidden"));
+
+test("a video in Quick Look stops when the window is hidden, and stays so", async () => {
+  const user = await look("film.mp4");
+  await user.keyboard(" ");
+  await shows(`${HOME}\\film.mp4`);
+  const player = looking()!.querySelector("video")!;
+  const [pause, play] = [vi.spyOn(player, "pause").mockReturnValue(), vi.spyOn(player, "play").mockResolvedValue()];
+
+  inTray(true);
+  expect(pause).toHaveBeenCalledTimes(1);
+
+  inTray(false);
+  expect(looking()!.querySelector("video")).toBe(player);
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(play).not.toHaveBeenCalled();
+});
+
+test("a sound beside the files stops when the window is hidden", async () => {
+  await lookBeside("song.mp3");
+  await showsBeside(`${HOME}\\song.mp3`);
+  const pause = vi.spyOn(beside()!.querySelector("audio")!, "pause").mockReturnValue();
+
+  inTray(true);
+
+  expect(pause).toHaveBeenCalledTimes(1);
+});
+
+test("a video that was still on its way when the window was hidden does not play", async () => {
+  const user = await look("film.mp4");
+  inTray(true);
+  await user.keyboard(" ");
+  await shows(`${HOME}\\film.mp4`);
+  const player = looking()!.querySelector("video")!;
+  const pause = vi.spyOn(player, "pause").mockReturnValue();
+
+  fireEvent.play(player);
+
+  expect(pause).toHaveBeenCalledTimes(1);
+});
+
 test("text beside the files leaves the keyboard with the list", async () => {
   await readBeside("a.txt", "one\ntwo\n");
 

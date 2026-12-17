@@ -1766,6 +1766,20 @@ function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, []);
 
+  // Closed, the window goes to the tray: nothing plays on from there.
+  useEffect(() => {
+    const quiet = () => {
+      if (document.hidden) document.querySelectorAll<HTMLMediaElement>("video, audio").forEach((player) => player.pause());
+    };
+    document.addEventListener("visibilitychange", quiet);
+    // One that was still being fetched starts by itself. Its event does not bubble.
+    document.addEventListener("play", quiet, true);
+    return () => {
+      document.removeEventListener("visibilitychange", quiet);
+      document.removeEventListener("play", quiet, true);
+    };
+  }, []);
+
   // A pane that opens takes the keyboard; when it closes the first one does.
   // Not at the start, when nothing has changed yet.
   const was = useRef(split);
