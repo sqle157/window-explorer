@@ -2,6 +2,7 @@ use crate::archive;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
+use windows_sys::Win32::Globalization::{LCMAP_SORTKEY, LCMapStringEx, NORM_IGNORECASE, SORT_DIGITSASNUMBERS};
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +87,37 @@ pub(crate) fn resolve(typed: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
+/// What to sort a name by: Explorer's order, where "file2" comes before
+/// "file10". A key rather than `StrCmpLogicalW`, which gives the same order:
+/// sorting panics on a comparison that contradicts itself, and keys cannot.
+/// Then the name itself, for those Windows holds to be the same.
+fn by_name(name: &str) -> (Vec<u8>, String) {
+    let wide: Vec<u16> = name.encode_utf16().collect();
+    let how = LCMAP_SORTKEY | NORM_IGNORECASE | SORT_DIGITSASNUMBERS;
+    let key = |to: &mut [u8]| {
+        // SAFETY: both lengths are those of the buffers passed; asked for a
+        // sort key, the size of `to` counts bytes. A null locale is the user's.
+        unsafe {
+            LCMapStringEx(
+                std::ptr::null(),
+                how,
+                wide.as_ptr(),
+                wide.len() as i32,
+                to.as_mut_ptr().cast(),
+                to.len() as i32,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        }
+    };
+    // With no room given it answers how much it needs; 0 if it fails, and
+    // the name alone decides.
+    let mut bytes = vec![0; key(&mut []).max(0) as usize];
+    key(&mut bytes);
+    (bytes, name.to_string())
+}
+
 /// Contents of `dir` (the home folder when `None`), a folder, an archive or a
 /// folder in one: folders first, then by
 /// name; hidden entries only if `show_hidden`.
@@ -110,9 +142,7 @@ pub fn list_dir(dir: Option<&Path>, show_hidden: bool) -> std::io::Result<Listin
             }
         }
     }
-    // ponytail: case-insensitive, not Explorer's natural order ("file2" before
-    // "file10"). Swap the key for StrCmpLogicalW when that starts to grate.
-    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase()));
+    entries.sort_by_cached_key(|e| (!e.is_dir, by_name(&e.name)));
     Ok(Listing {
         path: dir.to_string_lossy().into_owned(),
         parent: dir.parent().map(|p| p.to_string_lossy().into_owned()),
@@ -243,6 +273,29 @@ pub(crate) mod tests {
 
         let names: Vec<String> = listing.unwrap().entries.into_iter().map(|e| e.name).collect();
         assert_eq!(names, ["a.txt", "B.txt"]);
+    }
+
+    #[test]
+    fn sorts_numbers_in_names_by_their_value() {
+        let dir = temp("numbers");
+        fs::create_dir(dir.join("zoo")).unwrap();
+        fs::write(dir.join("file10"), "").unwrap();
+        fs::write(dir.join("file2"), "").unwrap();
+
+        let listing = list_dir(Some(&dir), false);
+        fs::remove_dir_all(&dir).unwrap();
+
+        let names: Vec<String> = listing.unwrap().entries.into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["zoo", "file2", "file10"]);
+    }
+
+    #[test]
+    fn names_alike_to_windows_still_have_one_order() {
+        // An archive can hold both.
+        let (upper, lower) = (by_name("FILE2"), by_name("file2"));
+
+        assert_eq!(upper.0, lower.0);
+        assert!(upper < lower);
     }
 
     #[test]
