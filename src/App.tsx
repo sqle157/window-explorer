@@ -1,7 +1,9 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
+import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
+import { Menu } from "@tauri-apps/api/menu";
 import {
   TableVirtuoso,
   Virtuoso,
@@ -57,6 +59,10 @@ function inOrder(named: Entry[], { by, down }: Order): Entry[] {
 const COLUMN = 220;
 // Files are being dragged out, of whichever tab: there is one mouse.
 const dragging = { current: false };
+// The menu opened last, in whichever tab, and whether it still is open. Tauri
+// holds a lock meanwhile that its other menu calls wait for on the window's own
+// thread, for good: so there is never more than one of them at a time.
+const lastMenu: { is: Menu | null; busy: boolean } = { is: null, busy: false };
 // How far the mouse may move in a click, in pixels: further is a drag.
 const SLACK = 4;
 // How long a folder is selected before its contents are listed beside it, in
@@ -969,11 +975,14 @@ function Tab({
     else invoke("open_path", { path: entry.path }).catch((e) => setError(String(e)));
   }
 
+  /// The paths of the selected entries.
+  const picks = () => entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+
   /// Sends the selected entries to the Recycle Bin in one shell operation; the
   /// shell asks and reports as it would in Explorer.
   async function remove() {
     const first = Math.min(...rows);
-    const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+    const paths = picks();
     if (paths.length === 0) return;
     const shown = showing.current;
     // One at a time: a second Delete would ask for a file already on its way out.
@@ -1167,9 +1176,7 @@ function Tab({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "F5" || !live.current) return;
       e.preventDefault();
-      // The columns beside the folder too: nothing else lists them again.
-      setStale((count) => count + 1);
-      reload.current();
+      listAgain();
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -1177,6 +1184,17 @@ function Tab({
       window.removeEventListener("keydown", onKey);
     };
   }, []);
+
+  function listAgain() {
+    // The columns beside the folder too: nothing else lists them again.
+    setStale((count) => count + 1);
+    reload.current();
+  }
+
+  function startRenaming(entry: Entry) {
+    setSelected(selected);
+    setRenaming({ path: entry.path, text: entry.name });
+  }
 
   function stopRenaming() {
     setRenaming(null);
@@ -1240,7 +1258,7 @@ function Tab({
 
   /// Puts the selected entries on the Windows clipboard: copied, or cut.
   function copy(cut: boolean) {
-    const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+    const paths = picks();
     if (paths.length === 0) return;
     invoke("copy", { paths, cut }).then(
       () => setError(null),
@@ -1291,7 +1309,7 @@ function Tab({
   /// or moves them; the shell shows progress and asks, as for a paste. The
   /// clipboard is left alone.
   async function send(moving: boolean) {
-    const paths = entries.filter((_, row) => rows.has(row)).map((entry) => entry.path);
+    const paths = picks();
     if (other === null || paths.length === 0 || working.current) return;
     working.current = true;
     const before = latest.current;
@@ -1379,7 +1397,7 @@ function Tab({
   async function drag(path: string) {
     const row = entries.findIndex((entry) => entry.path === path);
     if (row < 0 || dragging.current) return;
-    const taken = rows.has(row) ? entries.filter((_, at) => rows.has(at)).map((entry) => entry.path) : [path];
+    const taken = rows.has(row) ? picks() : [path];
     if (!rows.has(row)) select(row);
     dragging.current = true;
     try {
@@ -1394,6 +1412,87 @@ function Tab({
   // As last drawn: the list may have changed since the mouse was pressed.
   const dragOut = useRef(drag);
   dragOut.current = drag;
+
+  /// The menu for the entries selected, or for the folder: each entry of it
+  /// does what its key does. Asked for on an entry, that one is selected,
+  /// unless it is already.
+  async function menu(e: React.MouseEvent) {
+    const clicked = e.target as Element;
+    // The web view's own, to paste into a name being typed.
+    if (clicked instanceof HTMLInputElement) return;
+    e.preventDefault();
+    // The columns beside the tab's own are other folders.
+    if (!listing || lastMenu.busy || clicked.closest(".column:not(.own)")) return;
+    // The menu key, not the mouse: for what is selected, and at it.
+    const key = e.button !== 2;
+    const at = key ? null : clicked.closest("[data-index]");
+    const row = key ? (rows.has(selected) ? selected : rows.values().next().value) : at ? Number(at.getAttribute("data-index")) : undefined;
+    const here = e.currentTarget;
+    const shown = key && here.querySelector(`${mode === "columns" ? ".own " : ""}[data-index="${row}"]`)?.getBoundingClientRect();
+    const list = here.getBoundingClientRect();
+    const corner = shown ? { x: shown.left, y: shown.bottom } : { x: list.left, y: list.top };
+
+    // One alone also when it is selected: the keyboard, which Open and Rename
+    // go by, may be on another row since its entry went.
+    if (row !== undefined && (rows.size === 1 || !rows.has(row))) select(row);
+    const taken = row === undefined ? [] : rows.has(row) ? picks() : [entries[row].path];
+    const packed = listing.packed && !results;
+    const items =
+      taken.length > 0
+        ? [
+            // As Enter: of several, only one would open.
+            taken.length === 1 && { text: "&Open", accelerator: "Enter", does: "open" as const },
+            !packed && { text: "Cu&t", accelerator: "Ctrl+X", does: "cut" as const },
+            { text: "&Copy", accelerator: "Ctrl+C", does: "copy" as const },
+            taken.length === 1 && !packed && { text: "Rena&me", accelerator: "F2", does: "rename" as const },
+            !packed && { text: "&Delete", accelerator: "Delete", does: "remove" as const },
+          ]
+        : results
+          ? []
+          : [
+              !packed && { text: "&Paste", accelerator: "Ctrl+V", does: "paste" as const },
+              !packed && { text: "&New folder", accelerator: "Ctrl+Shift+N", does: "newFolder" as const },
+              { text: "&Refresh", accelerator: "F5", does: "refresh" as const },
+            ];
+    const on = items.filter((item) => !!item);
+    if (on.length === 0) return;
+    // Where the keyboard is once the menu is closed.
+    scroller.current?.focus();
+    const about = taken.length > 0 ? taken : [listing.path];
+    lastMenu.busy = true;
+    try {
+      // Only now: a choice is reported after its menu has closed.
+      const before = lastMenu.is;
+      lastMenu.is = null;
+      await before?.close();
+      lastMenu.is = await Menu.new({
+        items: on.map(({ does, ...item }) => ({ ...item, action: () => chosen.current(does, about) })),
+      });
+      await lastMenu.is.popup(key ? new PhysicalPosition(Math.round(corner.x * devicePixelRatio), Math.round(corner.y * devicePixelRatio)) : undefined);
+    } catch (e) {
+      setError(String(e));
+    }
+    lastMenu.busy = false;
+  }
+
+  /// Does what was chosen in the menu for `about`: the paths of entries, or
+  /// the folder's.
+  function choose(does: "open" | "cut" | "copy" | "rename" | "remove" | "paste" | "newFolder" | "refresh", about: string[]) {
+    const ofFolder = does === "paste" || does === "newFolder" || does === "refresh";
+    // It would fall on whatever took their place.
+    if ((ofFolder ? [listing?.path] : picks()).join("\n") !== about.join("\n"))
+      return setError("What was selected has changed meanwhile: nothing was done.");
+    if (does === "open") open(current!);
+    else if (does === "cut" || does === "copy") copy(does === "cut");
+    else if (does === "rename") startRenaming(current!);
+    else if (does === "remove") remove();
+    else if (does === "paste") paste();
+    else if (does === "newFolder") newFolder();
+    else listAgain();
+  }
+  // As last drawn: the list may have changed since the menu was opened.
+  const chosen = useRef(choose);
+  chosen.current = choose;
 
   /// Moves the keyboard `by` rows of the list: one cell along, or a row of
   /// the grid up or down. Where there is nothing that way it stays; under a
@@ -1448,10 +1547,8 @@ function Tab({
       // Not the press that closed the preview, still held down.
       if (!e.repeat) setLooking(true);
     } else if (e.key === "Delete") remove();
-    else if (e.key === "F2" && entry) {
-      setSelected(selected);
-      setRenaming({ path: entry.path, text: entry.name });
-    } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") newFolder();
+    else if (e.key === "F2" && entry) startRenaming(entry);
+    else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "n") newFolder();
     else if (e.key === "Backspace") up();
     else return;
     e.preventDefault();
@@ -1572,6 +1669,7 @@ function Tab({
           aria-label="Files"
           tabIndex={0}
           onKeyDown={onKeyDown}
+          onContextMenu={menu}
           initialTopMostItemIndex={selected}
           style={{ "--cell-width": `${CELL.width}px`, "--cell-height": `${CELL.height}px` } as React.CSSProperties}
           data={entries}
@@ -1602,6 +1700,7 @@ function Tab({
           aria-label="Files"
           tabIndex={0}
           onKeyDown={onKeyDown}
+          onContextMenu={menu}
           // A click lands on a column's own scroller: the keyboard belongs to
           // the list, which outlives the columns. A rename field keeps it.
           onFocus={(e) => {
@@ -1671,6 +1770,7 @@ function Tab({
         aria-label="Files"
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onContextMenu={menu}
         initialTopMostItemIndex={selected}
         data={entries}
         context={context}

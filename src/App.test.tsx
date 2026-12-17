@@ -90,6 +90,18 @@ let unwatched: number[];
 let sent: [string[], string, boolean][];
 // Set to make `send` fail with this text.
 let sendFails: string | null;
+// Each menu opened: what is on offer, and where, if not at the mouse. A text
+// to make the next ones fail with.
+type Offer = { text: string; accelerator?: string; handler: { onmessage: (id: string) => void } };
+let menus: { items: Offer[]; at?: unknown }[];
+let menuFails: string | null;
+// The menus given back, by their number from 1.
+let released: number[];
+// As in Tauri, where the window then hangs for good: a menu is open, and
+// another call about menus comes, or the other way round.
+let menuOpen: boolean;
+let closing: number;
+let hung: string[];
 // The paths of each `drag_out`, and a text to make it fail with.
 let draggedOut: string[][];
 let dragFails: string | null;
@@ -160,6 +172,12 @@ beforeEach(() => {
   unwatched = [];
   sent = [];
   sendFails = null;
+  menus = [];
+  menuFails = null;
+  released = [];
+  menuOpen = false;
+  closing = 0;
+  hung = [];
   draggedOut = [];
   dragFails = null;
   aimed = [];
@@ -203,6 +221,28 @@ beforeEach(() => {
       if (sendFails) throw sendFails;
       if (moving) gone.push(...paths);
       return true;
+    }
+    if (cmd === "plugin:menu|new") {
+      if (menuOpen) hung.push("new");
+      if (menuFails) throw menuFails;
+      menus.push({ items: (args as { options: { items: Offer[] } }).options.items } as (typeof menus)[number]);
+      return [menus.length, "menu"];
+    }
+    if (cmd === "plugin:menu|popup") {
+      if (closing > 0) hung.push("popup");
+      menus[menus.length - 1].at = (args as { at: unknown }).at;
+      menuOpen = true;
+      await slow.menu;
+      menuOpen = false;
+      return;
+    }
+    if (cmd === "plugin:resources|close") {
+      if (menuOpen) hung.push("close");
+      released.push((args as { rid: number }).rid);
+      closing += 1;
+      await new Promise((r) => setTimeout(r, 5));
+      closing -= 1;
+      return;
     }
     if (cmd === "drag_out") {
       draggedOut.push((args as { paths: string[] }).paths);
@@ -5749,4 +5789,318 @@ test("while files are dragged no other drag starts, from the other pane either",
   expect(draggedOut).toHaveLength(1);
   done();
   await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Files"));
+});
+
+// The menu on the right click: what the last one offers, and a choice in it.
+const rightClick = (element: Element) => {
+  fireEvent.mouseDown(element, { button: 2, buttons: 2 });
+  return fireEvent.contextMenu(element, { button: 2 });
+};
+const offered = () => menus[menus.length - 1].items.map(({ text, accelerator }) => [text.replace("&", ""), accelerator]);
+const names = () => offered().map(([text]) => text);
+const choose = (text: string) =>
+  act(async () => menus[menus.length - 1].items.find((item) => item.text.replace("&", "") === text)!.handler.onmessage("chosen"));
+// The last menu was opened, and has closed if the test does not hold it open.
+const opened = async (count = 1) => {
+  await waitFor(() => expect(menus).toHaveLength(count));
+  await waitFor(() => expect(menus[count - 1]).toHaveProperty("at"));
+  await new Promise((r) => setTimeout(r, 10));
+};
+
+for (const view of ["details", "grid", "columns"]) {
+  test(`a right click on an entry selects it and offers what its keys do, in ${view}`, async () => {
+    if (view === "grid") fourAcross();
+    session = onePane([SORT], 0, [view]);
+    const user = start();
+    await user.click(await screen.findByText("a.txt"));
+
+    expect(rightClick(screen.getByText("b.txt"))).toBe(false);
+
+    await opened();
+    expect(offered()).toEqual([
+      ["Open", "Enter"],
+      ["Cut", "Ctrl+X"],
+      ["Copy", "Ctrl+C"],
+      ["Rename", "F2"],
+      ["Delete", "Delete"],
+    ]);
+    expect([...document.querySelectorAll(".selected .name, .selected.name")].map((one) => one.textContent)).toEqual(["b.txt"]);
+    await choose("Copy");
+    expect(calls).toContainEqual(["copy", [inSort("b.txt"), false]]);
+  });
+
+  test(`a right click beside the entries offers what is for the folder, in ${view}`, async () => {
+    if (view === "grid") fourAcross();
+    session = onePane([SORT], 0, [view]);
+    start();
+    await screen.findByText("a.txt");
+
+    expect(rightClick(filesList())).toBe(false);
+
+    await opened();
+    expect(offered()).toEqual([
+      ["Paste", "Ctrl+V"],
+      ["New folder", "Ctrl+Shift+N"],
+      ["Refresh", "F5"],
+    ]);
+  });
+}
+
+test("Open, Cut, Rename and Delete in the menu do what their keys do", async () => {
+  await sorting();
+  rightClick(screen.getByText("b.txt"));
+  await opened();
+
+  await choose("Open");
+  expect(calls).toContainEqual(["open_path", `${SORT}\\b.txt`]);
+  await choose("Cut");
+  expect(calls).toContainEqual(["copy", [inSort("b.txt"), true]]);
+  await choose("Rename");
+  expect((screen.getByLabelText("New name") as HTMLInputElement).value).toBe("b.txt");
+  rightClick(screen.getByText("c.txt"));
+  await opened(2);
+  await choose("Delete");
+  expect(calls).toContainEqual(["delete", inSort("c.txt")]);
+});
+
+test("Paste, New folder and Refresh in the menu do what their keys do", async () => {
+  await sorting();
+  rightClick(filesList());
+  await opened();
+  const listed = () => calls.filter(([cmd, path]) => cmd === "list_dir" && path === SORT).length;
+
+  const before = listed();
+  await choose("Refresh");
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  await choose("Paste");
+  await waitFor(() => expect(calls).toContainEqual(["paste", SORT]));
+  await waitFor(() => expect(listed()).toBe(before + 2));
+  await choose("New folder");
+  await waitFor(() => expect(calls).toContainEqual(["new_folder", SORT]));
+  // As with its key, its name is then typed: the list had the keyboard.
+  expect(await screen.findByLabelText("New name")).toBeTruthy();
+});
+
+test("a right click on one of several selected entries is for all of them", async () => {
+  const user = await sorting();
+  await user.click(screen.getByText("a.txt"));
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByText("c.txt"));
+  await user.keyboard("{/Control}");
+
+  rightClick(screen.getByText("a.txt"));
+
+  await opened();
+  expect(names()).toEqual(["Cut", "Copy", "Delete"]);
+  expect(pickedRows()).toEqual(["a.txt", "c.txt"]);
+  await choose("Delete");
+  expect(calls).toContainEqual(["delete", inSort("a.txt", "c.txt")]);
+});
+
+test("in an archive the menu offers only what can be done there", async () => {
+  session = onePane([`${HOME}\\a.zip`], 0, ["details"]);
+  start();
+  rightClick(await screen.findByText("b.jpg"));
+  await opened();
+  expect(names()).toEqual(["Open", "Copy"]);
+
+  rightClick(filesList());
+  await opened(2);
+  expect(names()).toEqual(["Refresh"]);
+});
+
+test("a search hit has the menu of an entry, and beside the hits there is none", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByRole("searchbox"), "tri");
+  rightClick(await screen.findByText("tri-b.txt"));
+  await opened();
+  expect(names()).toEqual(["Open", "Cut", "Copy", "Rename", "Delete"]);
+
+  expect(rightClick(filesList())).toBe(false);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(menus).toHaveLength(1);
+});
+
+test("the menu key opens the menu at the selected entry", async () => {
+  const user = await sorting();
+  await user.click(screen.getByText("b.txt"));
+  const row = screen.getByText("b.txt").closest("tr")!;
+  row.getBoundingClientRect = () => ({ left: 30, bottom: 70 }) as DOMRect;
+
+  fireEvent.contextMenu(filesList(), { button: 0 });
+
+  await opened();
+  expect(names()).toContain("Rename");
+  await waitFor(() => expect(JSON.parse(JSON.stringify(menus[0].at))).toEqual({ Physical: { x: 30, y: 70 } }));
+  // Nothing selected: the folder's.
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByText("b.txt"));
+  await user.keyboard("{/Control}");
+  fireEvent.contextMenu(filesList(), { button: 0 });
+  await opened(2);
+  expect(names()).toContain("Paste");
+});
+
+test("a menu closed without a choice changes nothing and leaves the list the keyboard", async () => {
+  await sorting();
+  (screen.getByRole("searchbox") as HTMLElement).focus();
+
+  rightClick(screen.getByText("b.txt"));
+  await opened();
+
+  await waitFor(() => expect(document.activeElement).toBe(filesList()));
+  expect(calls.filter(([cmd]) => ["open_path", "copy", "delete", "rename"].includes(cmd as string))).toEqual([]);
+});
+
+test("a choice for files that are gone meanwhile does not fall on the next ones", async () => {
+  const kept = disk[SORT] as { entries: { name: string }[] };
+  await sorting();
+  rightClick(screen.getByText("b.txt"));
+  await opened();
+  disk[SORT] = { ...kept, entries: kept.entries.filter(({ name }) => name !== "b.txt") };
+  try {
+    await act(async () => emit("folder-changed", SORT));
+    await waitFor(() => expect(screen.queryByText("b.txt")).toBeNull());
+
+    await choose("Delete");
+
+    expect(calls.filter(([cmd]) => cmd === "delete")).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toBe("What was selected has changed meanwhile: nothing was done.");
+  } finally {
+    disk[SORT] = kept;
+  }
+});
+
+test("in a text field and beside another folder's entries there is no menu of ours", async () => {
+  session = onePane([SORT], 0, ["columns"]);
+  const user = start();
+  await user.click(await screen.findByText("b.txt"));
+  await user.keyboard("{F2}");
+
+  // The web view's own, with Paste in it.
+  expect(rightClick(await screen.findByLabelText("New name"))).toBe(true);
+  expect(rightClick(screen.getByLabelText("Address"))).toBe(true);
+  // None at all.
+  const above = await waitFor(() => document.querySelector(".column:not(.own) .row")!);
+  expect(above).toBeTruthy();
+  expect(rightClick(above)).toBe(false);
+
+  await new Promise((r) => setTimeout(r, 20));
+  expect(menus).toEqual([]);
+});
+
+test("a menu that cannot be opened says why", async () => {
+  await sorting();
+  menuFails = "No menu";
+
+  rightClick(screen.getByText("b.txt"));
+
+  expect((await screen.findByRole("alert")).textContent).toBe("No menu");
+});
+
+test("with the keyboard's entry gone, the menu is still for the one that is selected", async () => {
+  const kept = disk[SORT] as { entries: { name: string }[] };
+  const user = await sorting();
+  await user.click(screen.getByText("a.txt"));
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByText("b.txt"));
+  await user.keyboard("{/Control}");
+  disk[SORT] = { ...kept, entries: kept.entries.filter(({ name }) => name !== "b.txt") };
+  try {
+    await act(async () => emit("folder-changed", SORT));
+    await waitFor(() => expect(pickedRows()).toEqual(["a.txt"]));
+
+    fireEvent.contextMenu(filesList(), { button: 0 });
+    await opened();
+    expect(names()).toContain("Open");
+    rightClick(screen.getByText("a.txt"));
+    await opened(2);
+    await choose("Open");
+
+    expect(calls).toContainEqual(["open_path", `${SORT}\\a.txt`]);
+    await choose("Rename");
+    expect((screen.getByLabelText("New name") as HTMLInputElement).value).toBe("a.txt");
+  } finally {
+    disk[SORT] = kept;
+  }
+});
+
+test("a choice for a folder that is gone meanwhile does not fall on the one shown instead", async () => {
+  session = onePane([`${HOME}\\Docs`], 0, ["details"]);
+  start();
+  await screen.findByRole("tabpanel");
+  await waitFor(() => expect(address()).toBe(`${HOME}\\Docs`));
+  rightClick(filesList());
+  await opened();
+
+  gone.push(`${HOME}\\Docs`);
+  await act(async () => emit("folder-gone", `${HOME}\\Docs`));
+  await waitFor(() => expect(address()).toBe(HOME));
+  await choose("Paste");
+
+  expect(calls.filter(([cmd]) => cmd === "paste")).toEqual([]);
+  expect(screen.getByRole("alert").textContent).toContain("has changed meanwhile");
+});
+
+test("a menu is released before the next one opens, not before its choice can come", async () => {
+  await sorting();
+  rightClick(screen.getByText("a.txt"));
+  await opened();
+  // One from before this test may have gone.
+  released = [];
+  await new Promise((r) => setTimeout(r, 20));
+  expect(released).toEqual([]);
+
+  rightClick(screen.getByText("b.txt"));
+  await opened(2);
+
+  expect(released).toEqual([1]);
+  expect(hung).toEqual([]);
+});
+
+test("while a menu is open nothing else is asked about menus, from the other pane or by its tab going", async () => {
+  let done = () => {};
+  slow.menu = new Promise((resolve) => (done = resolve));
+  session = { version: 1, split: true, active: 0, hidden: false, preview: false, panes: [SORT, HOME].map((folder) => onePane([folder], 0, ["details"]).panes[0]) } as never;
+  start();
+  rightClick(await screen.findByText("b.txt"));
+  await opened();
+
+  rightClick(screen.getByText("c.txt"));
+  rightClick(await screen.findByText("Docs"));
+  await new Promise((r) => setTimeout(r, 20));
+  cleanup();
+
+  expect(menus).toHaveLength(1);
+  expect(hung).toEqual([]);
+  done();
+  await new Promise((r) => setTimeout(r, 10));
+});
+
+test("in the columns the menu key opens the menu in the tab's own column", async () => {
+  session = onePane([SORT], 0, ["columns"]);
+  const user = start();
+  // The first row: the column above has one too.
+  await user.click(await screen.findByText("old"));
+  await waitFor(() => expect(document.querySelector(".column:not(.own) .row")).toBeTruthy());
+  const item = document.querySelector('.column.own [data-index="0"]')!;
+  for (const other of document.querySelectorAll(".column:not(.own) [data-index]"))
+    other.getBoundingClientRect = () => ({ left: 1, bottom: 2 }) as DOMRect;
+  item.getBoundingClientRect = () => ({ left: 30, bottom: 70 }) as DOMRect;
+
+  fireEvent.contextMenu(filesList(), { button: 0 });
+
+  await waitFor(() => expect(JSON.parse(JSON.stringify(menus[0]?.at ?? null))).toEqual({ Physical: { x: 30, y: 70 } }));
+});
+
+test("with the selected entry out of view the menu key opens the menu at the list's top", async () => {
+  await sorting();
+  const list = filesList();
+  list.getBoundingClientRect = () => ({ left: 5, top: 100, bottom: 900 }) as DOMRect;
+  list.querySelector('[data-index="0"]')!.removeAttribute("data-index");
+
+  fireEvent.contextMenu(list, { button: 0 });
+
+  await waitFor(() => expect(JSON.parse(JSON.stringify(menus[0]?.at ?? null))).toEqual({ Physical: { x: 5, y: 100 } }));
 });
