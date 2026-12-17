@@ -11,6 +11,7 @@ pub mod session;
 pub mod tray;
 pub mod unpack;
 pub mod watch;
+pub mod win_e;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -424,6 +425,9 @@ pub fn run() {
     use tauri::Manager;
     let context = tauri::generate_context!();
     tauri::Builder::default()
+        // The window library would listen to the keyboard itself, and the hook
+        // for Win+E gets nothing while a window of ours is in front then.
+        .device_event_filter(tauri::DeviceEventFilter::Always)
         // First: a second copy of the app hands over here and exits, before
         // it opens a window, asks for the indexer or reads the session.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
