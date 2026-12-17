@@ -1,19 +1,30 @@
 //! The icon in the notification area: the app's window goes there when it is
 //! closed, and comes back by a click on the icon.
 
+use crate::finder;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Webview};
 
 const ICON: &str = "tray";
+const SEARCH: &str = "search";
 const QUIT: &str = "quit";
 
 /// Puts the icon in the notification area: a click shows the window, the menu
-/// ends the app.
-pub fn add(app: &AppHandle) -> tauri::Result<()> {
+/// opens the search box and ends the app. `ours`: Alt+Space opens the box too.
+pub fn add(app: &AppHandle, ours: bool) -> tauri::Result<()> {
+    let there = app.get_webview_window(finder::BOX).is_some();
+    let search = match (there, ours) {
+        (false, _) => "Search (not available)",
+        (true, true) => "Search (Alt+Space)",
+        (true, false) => "Search (Alt+Space is taken by another program)",
+    };
     let menu = Menu::with_items(
         app,
-        &[&MenuItem::with_id(app, QUIT, "Quit", true, None::<&str>)?],
+        &[
+            &MenuItem::with_id(app, SEARCH, search, there, None::<&str>)?,
+            &MenuItem::with_id(app, QUIT, "Quit", true, None::<&str>)?,
+        ],
     )?;
     // Without a picture it could not be seen, and is no way back.
     let picture = app
@@ -25,7 +36,9 @@ pub fn add(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| {
-            if event.id() == QUIT {
+            if event.id() == SEARCH {
+                finder::toggle(app);
+            } else if event.id() == QUIT {
                 app.exit(0);
             }
         })

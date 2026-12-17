@@ -2,6 +2,7 @@ pub mod archive;
 pub mod clipboard;
 pub mod content;
 pub mod fileops;
+pub mod finder;
 pub mod icons;
 pub mod indexer;
 pub mod listing;
@@ -15,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU64;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_ALT, VK_SPACE};
 
 // On a blocking thread: a dead network share can hold a folder read for tens
 // of seconds, and that must not stall the async runtime other commands share.
@@ -97,6 +99,36 @@ async fn search(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Names on every indexed drive matching `query`, for the search box. An error
+/// without the indexer: one folder walked would not be every drive.
+#[tauri::command]
+async fn find(query: String) -> Result<Vec<listing::Entry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let found = indexer::ask(&query, 500).map_err(|e| e.to_string())?;
+        Ok(finder::ranked(found.hits, &query))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Closes the search box.
+#[tauri::command]
+fn hide_box(app: tauri::AppHandle) {
+    finder::hide(&app);
+}
+
+/// Brings the app's window forward with `folder` open in it and the entry
+/// `at` selected: the event `show-entry` carries both to its page.
+#[tauri::command]
+fn show_in_app(app: tauri::AppHandle, folder: String, at: Option<String>) -> Result<(), String> {
+    use tauri::Emitter;
+    app.emit_to("main", "show-entry", (folder, at)).map_err(|e| e.to_string())?;
+    // The window first: the keyboard would go back to another program between.
+    tray::show(&app);
+    finder::hide(&app);
+    Ok(())
 }
 
 /// The first part of a text file, for a preview; nothing if it holds no text.
@@ -445,13 +477,25 @@ pub fn run() {
                 responder.respond(content::answer(&request.uri().to_string(), range));
             });
         })
-        // Closed, the window goes to the tray. The end of the Windows session
-        // does not come this way, and is not held up.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && tray::hide(window.app_handle())
-            {
-                api.prevent_close();
+            use tauri::WindowEvent::{CloseRequested, Focused};
+            let app = window.app_handle();
+            match event {
+                Focused(false) if window.label() == finder::BOX => finder::hide(app),
+                CloseRequested { api, .. } if window.label() == finder::BOX => {
+                    api.prevent_close();
+                    finder::hide(app);
+                }
+                // Closed, the window goes to the tray. The end of the Windows
+                // session does not come this way, and is not held up.
+                CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    if !tray::hide(app) {
+                        // The box would keep the app running, out of reach.
+                        app.exit(0);
+                    }
+                }
+                _ => {}
             }
         })
         .setup(|app| {
@@ -461,15 +505,25 @@ pub fn run() {
             // Off the main thread: the UAC prompt can sit unanswered for as
             // long as it likes without holding up the window.
             std::thread::spawn(indexer::start);
+            let made = finder::make(app.handle());
+            if let Err(e) = &made {
+                eprintln!("No search box: {e}");
+            }
+            let to = app.handle().clone();
+            // Without a box the key is left to other programs.
+            let ours = made.is_ok() && finder::hotkey(MOD_ALT, VK_SPACE, move || {
+                let app = to.clone();
+                let _ = to.run_on_main_thread(move || finder::toggle(&app));
+            });
             // Without it the app still works, and ends when it is closed.
-            if let Err(e) = tray::add(app.handle()) {
+            if let Err(e) = tray::add(app.handle(), ours) {
                 eprintln!("No tray icon: {e}");
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, list_dir, new_folder, open_path, paste, read_text, rename, search,
-            send, session_load, session_save, unpack, unwatch, watch
+            copy, delete, find, hide_box, list_dir, new_folder, open_path, paste, read_text,
+            rename, search, send, session_load, session_save, show_in_app, unpack, unwatch, watch
         ])
         .build(context)
         .expect("error while running tauri application")
