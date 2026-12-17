@@ -7,6 +7,7 @@ pub mod indexer;
 pub mod listing;
 pub mod search;
 pub mod session;
+pub mod tray;
 pub mod unpack;
 pub mod watch;
 
@@ -394,13 +395,8 @@ pub fn run() {
         // First: a second copy of the app hands over here and exits, before
         // it opens a window, asks for the indexer or reads the session.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            use tauri::Manager;
             // The copy already running comes forward instead.
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            tray::show(app);
         }))
         .manage(Searches::default())
         .manage(Listed::default())
@@ -449,6 +445,15 @@ pub fn run() {
                 responder.respond(content::answer(&request.uri().to_string(), range));
             });
         })
+        // Closed, the window goes to the tray. The end of the Windows session
+        // does not come this way, and is not held up.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event
+                && tray::hide(window.app_handle())
+            {
+                api.prevent_close();
+            }
+        })
         .setup(|app| {
             // What an app that was ended left behind. Not before this: a
             // second copy of the app is gone by now.
@@ -456,6 +461,10 @@ pub fn run() {
             // Off the main thread: the UAC prompt can sit unanswered for as
             // long as it likes without holding up the window.
             std::thread::spawn(indexer::start);
+            // Without it the app still works, and ends when it is closed.
+            if let Err(e) = tray::add(app.handle()) {
+                eprintln!("No tray icon: {e}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
