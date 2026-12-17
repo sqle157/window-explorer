@@ -574,7 +574,7 @@ Known limits:
 
 ### Slice 8: session restore, one app instance (2026-12-07)
 
-The tabs and panes are saved as they change and come back at the next start: the same tabs in the same order, in one pane or two, the same tab in front in each, the same pane active. Selection, scroll position, search text and Back history are not kept. Starting the app while it runs opens no second window: the running one comes forward.
+The tabs and panes are saved as they change and come back at the next start: the same tabs in the same order, in one pane or two, the same tab in front in each, the same pane active. Selection, scroll position, search text and Back history are not kept. Starting the app while it runs opens no second window: the running one comes forward, from the tray too (milestone 6, slice 4).
 
 The session file is `session.json` in the app's config folder (`%APPDATA%\dev.local.explorer\`), read and written only by the core (`src-tauri/src/session.rs`, commands `session_load` and `session_save`):
 
@@ -1060,8 +1060,8 @@ Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`,
 | 1 | An archive opens as a folder | — | done, see "Slice 1: an archive opens as a folder" |
 | 2 | Looking at and opening a file in an archive | 1 | done, see "Slice 2: looking at and opening a file in an archive" |
 | 3 | Copying out of an archive | 1 | done, see "Slice 3: copying out of an archive" |
-| 4 | The app stays in the tray | — | next |
-| 5 | The search box on Alt+Space | 4 | |
+| 4 | The app stays in the tray | — | done, see "Slice 4: the app stays in the tray" |
+| 5 | The search box on Alt+Space | 4 | next |
 | 6 | Win+E | 4 | |
 
 Slice 1 comes first: every archive slice rests on the shell being usable from the core, and fast enough. It starts by measuring that from Rust, for a zip of 50,000 files and for a `rar`. If a zip of some thousand files takes over a second, zip gets a library, weighed there; the other formats stay with the shell. Slice 6 starts by trying the registry entry by hand, which needs the user's yes; if this build ignores it, the choice is between catching the key while the app runs and dropping the slice.
@@ -1158,6 +1158,20 @@ Ctrl+C and Ctrl+Shift+C work in an archive: into a folder here, into the other p
 Checked in the running app: zip, `7z`, `rar` and `tgz`, by paste here, with Ctrl+V in an Explorer window, and to the other pane; the mark of a download; a taken name replaced, skipped and cancelled; a 2 GB copy cancelled (nothing partial left, worst frame 10 ms); each kind of password, an old zip's only as far as cancelling Windows' question; an archive as the target. Not tried: a full disk.
 
 Known limit: what is copied from a zip in Explorer cannot be pasted here, since Explorer puts no paths on the clipboard for it.
+
+### Slice 4: the app stays in the tray (2026-12-17)
+
+Closing the window hides it. A click on the icon in the notification area, or starting the app again, brings it back with its tabs, selection, size and place, the keyboard in the list. Quit, in the icon's menu (right click), ends the app and with it the indexer.
+
+- **The page is hidden with the window** (`tray::hide`). A page is not told that its window is hidden: what plays went on. Hidden itself, it gets `visibilitychange`, and `App` pauses every player, and one that starts only then (a video still being unpacked); they stay paused when the window is back. Minimised or covered, it does not count as hidden, and music plays on.
+- **Work goes on while hidden:** a copy finishes, with Windows' progress and questions on screen, and the open folder is followed.
+- **Quit asks nothing.** A copy still running ends with it, as it did when closing ended the app.
+- **No icon, no hiding:** if the icon cannot be made, closing ends the app as before, so it never runs on out of reach.
+- **Signing out** does not go through closing: the app agrees at once and ends, removing its copies from archives.
+
+Tauri's own `tray-icon` feature, already in the lock file.
+
+Checked in the running app: two panes, closed and brought back, also maximised and minimised; a second start while hidden; a file added meanwhile; a sound in Quick Look; a 12 GB copy; a "replace or skip" question left open; Quit with a copy from an archive there; the end of the session as Windows' Restart Manager asks for it (0.1 s); the indexer, running on while hidden and ended 2 s after Quit. The click and the menu were driven by the messages Windows sends for them, not by hand. Not tried: a real sign-out; restarting the taskbar, after which the library puts the icon back by its source.
 
 ## Deferred
 
