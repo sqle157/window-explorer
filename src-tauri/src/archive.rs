@@ -17,7 +17,7 @@ use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
     BHID_DataObject, BHID_EnumItems, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION,
     FOF_NOERRORUI, FOF_SILENT, FileOperation, IEnumShellItems, IFileOperation, IShellItem,
-    IShellItem2, SHCreateItemFromParsingName, SHCreateItemFromRelativeName,
+    IShellItem2, IShellItemArray, SHCreateItemFromParsingName, SHCreateItemFromRelativeName,
     SHCreateShellItemArrayFromIDLists, SHGetIDListFromObject, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{HSTRING, Interface};
@@ -103,6 +103,12 @@ pub(crate) fn items<'a>(
 /// `paths` as other programs take them, by the clipboard or a drag. For a
 /// thread with COM.
 pub(crate) fn data(paths: &[std::path::PathBuf]) -> windows::core::Result<IDataObject> {
+    // SAFETY: a plain COM call.
+    unsafe { array(paths)?.BindToHandler(None, &BHID_DataObject) }
+}
+
+/// The shell's items for `paths` as one. For a thread with COM.
+pub(crate) fn array(paths: &[std::path::PathBuf]) -> windows::core::Result<IShellItemArray> {
     let mut ids = Vec::new();
     // SAFETY: plain COM calls; every pointer passed outlives its call, and
     // each id list is freed once.
@@ -117,7 +123,7 @@ pub(crate) fn data(paths: &[std::path::PathBuf]) -> windows::core::Result<IDataO
         for id in ids {
             CoTaskMemFree(Some(id as *const _));
         }
-        made?.BindToHandler(None, &BHID_DataObject)
+        made
     }
 }
 

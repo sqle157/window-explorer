@@ -63,6 +63,9 @@ const dragging = { current: false };
 // holds a lock meanwhile that its other menu calls wait for on the window's own
 // thread, for good: so there is never more than one of them at a time.
 const lastMenu: { is: Menu | null; busy: boolean } = { is: null, busy: false };
+// The number of the last request for Windows' own menu, in whichever tab: higher
+// than those from before the page was loaded again.
+const lastMore = { turn: Date.now() };
 // How far the mouse may move in a click, in pixels: further is a drag.
 const SLACK = 4;
 // How long a folder is selected before its contents are listed beside it, in
@@ -723,6 +726,8 @@ function Tab({
   const [renaming, setRenaming] = useState<{ path: string; text: string } | null>(null);
   // The entry the keyboard is on is shown in a preview over the window.
   const [looking, setLooking] = useState(false);
+  // Windows' own menu is loading.
+  const [waiting, setWaiting] = useState(false);
   // A delete, rename or new folder is running: one at a time.
   const working = useRef(false);
   // The state as last drawn, for code that resumes after waiting.
@@ -1446,6 +1451,8 @@ function Tab({
             { text: "&Copy", accelerator: "Ctrl+C", does: "copy" as const },
             taken.length === 1 && !packed && { text: "Rena&me", accelerator: "F2", does: "rename" as const },
             !packed && { text: "&Delete", accelerator: "Delete", does: "remove" as const },
+            // Windows has one for entries of the same folder only.
+            !packed && new Set(taken.map(above)).size === 1 && { text: "More option&s", does: "more" as const },
           ]
         : results
           ? []
@@ -1459,6 +1466,7 @@ function Tab({
     // Where the keyboard is once the menu is closed.
     scroller.current?.focus();
     const about = taken.length > 0 ? taken : [listing.path];
+    const place = (key ? [corner.x, corner.y] : [e.clientX, e.clientY]).map((at) => Math.round(at * devicePixelRatio));
     lastMenu.busy = true;
     try {
       // Only now: a choice is reported after its menu has closed.
@@ -1466,18 +1474,48 @@ function Tab({
       lastMenu.is = null;
       await before?.close();
       lastMenu.is = await Menu.new({
-        items: on.map(({ does, ...item }) => ({ ...item, action: () => chosen.current(does, about) })),
+        items: on.map(({ does, ...item }) => ({ ...item, action: () => chosen.current(does, about, place) })),
       });
-      await lastMenu.is.popup(key ? new PhysicalPosition(Math.round(corner.x * devicePixelRatio), Math.round(corner.y * devicePixelRatio)) : undefined);
+      await lastMenu.is.popup(key ? new PhysicalPosition(place[0], place[1]) : undefined);
     } catch (e) {
       setError(String(e));
     }
     lastMenu.busy = false;
   }
 
+  /// Opens Windows' own menu for `paths`. It may take seconds to load: a key
+  /// or a click meanwhile calls it off, or the next key could fall on it.
+  async function more(paths: string[], [x, y]: number[]) {
+    const before = latest.current;
+    const turn = ++lastMore.turn;
+    const listening = new AbortController();
+    const { signal } = listening;
+    const callOff = () => {
+      setWaiting(false);
+      invoke("no_more_options", { turn }).catch(() => {});
+    };
+    window.addEventListener("pointerdown", callOff, { capture: true, signal });
+    window.addEventListener("keydown", callOff, { capture: true, signal });
+    // The menu has the keyboard now, or another program.
+    window.addEventListener("blur", () => setWaiting(false), { signal });
+    setWaiting(true);
+    let shown = true;
+    let failed: string | null = null;
+    try {
+      shown = await invoke<boolean>("more_options", { paths, x, y, turn });
+    } catch (e) {
+      failed = String(e);
+    }
+    listening.abort();
+    if (turn === lastMore.turn) setWaiting(false);
+    if (!shown) return;
+    setError(failed);
+    await refresh(before);
+  }
+
   /// Does what was chosen in the menu for `about`: the paths of entries, or
-  /// the folder's.
-  function choose(does: "open" | "cut" | "copy" | "rename" | "remove" | "paste" | "newFolder" | "refresh", about: string[]) {
+  /// the folder's. The menu was opened at `place`, in the window's pixels.
+  function choose(does: "open" | "cut" | "copy" | "rename" | "remove" | "more" | "paste" | "newFolder" | "refresh", about: string[], place: number[]) {
     const ofFolder = does === "paste" || does === "newFolder" || does === "refresh";
     // It would fall on whatever took their place.
     if ((ofFolder ? [listing?.path] : picks()).join("\n") !== about.join("\n"))
@@ -1486,6 +1524,7 @@ function Tab({
     else if (does === "cut" || does === "copy") copy(does === "cut");
     else if (does === "rename") startRenaming(current!);
     else if (does === "remove") remove();
+    else if (does === "more") more(about, place);
     else if (does === "paste") paste();
     else if (does === "newFolder") newFolder();
     else listAgain();
@@ -1595,6 +1634,7 @@ function Tab({
       ref={panel}
       role="tabpanel"
       hidden={!active}
+      className={waiting ? "waiting" : undefined}
       data-drop={results ? "" : listing?.path}
       // While files are dragged the keys are meant for that.
       onKeyDownCapture={(e) => dragging.current && e.stopPropagation()}

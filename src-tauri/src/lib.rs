@@ -10,6 +10,7 @@ pub mod indexer;
 pub mod listing;
 pub mod search;
 pub mod session;
+pub mod shell_menu;
 pub mod tray;
 pub mod unpack;
 pub mod watch;
@@ -304,6 +305,33 @@ async fn drag_out(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<()
         .map_err(|e| e.to_string())?
 }
 
+/// Opens Windows' own menu for entries of one folder, at a point in the
+/// window, and does what is chosen there. Returns once that is done or the
+/// menu is closed: false if it was not shown, as when `no_more_options` came
+/// for the same `turn`, a number higher than any before.
+#[tauri::command]
+async fn more_options(
+    window: tauri::WebviewWindow,
+    paths: Vec<String>,
+    x: i32,
+    y: i32,
+    turn: u64,
+) -> Result<bool, String> {
+    shell_menu::ask(turn);
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        shell_menu::open(owner, shell_menu::targets(&paths)?, (x, y), turn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Calls off Windows' menu if it is still loading.
+#[tauri::command]
+fn no_more_options(turn: u64) {
+    shell_menu::call_off(turn);
+}
+
 /// Copies the named files and folders into the folder `dest`, or moves them
 /// if `moving`, leaving the clipboard alone. `dest` must be a folder
 /// `list_dir` answered for recently. `false`: nothing to do, or the user
@@ -589,7 +617,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, drag_out, drag_target, drop_here, find, hide_box, list_dir, new_folder, open_path, paste, read_text,
+            copy, delete, drag_out, drag_target, drop_here, find, hide_box, list_dir, more_options, new_folder, no_more_options, open_path, paste, read_text,
             rename, search, send, session_load, session_save, show_in_app, unpack, unwatch, watch
         ])
         .build(context)

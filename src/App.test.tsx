@@ -95,6 +95,11 @@ let sendFails: string | null;
 type Offer = { text: string; accelerator?: string; handler: { onmessage: (id: string) => void } };
 let menus: { items: Offer[]; at?: unknown }[];
 let menuFails: string | null;
+// What Windows' own menu fails with, if it does.
+let moreFails: string | null;
+// Whether it got to be shown, and the number of each request for it.
+let moreShown: boolean;
+let turns: number[];
 // The menus given back, by their number from 1.
 let released: number[];
 // As in Tauri, where the window then hangs for good: a menu is open, and
@@ -174,6 +179,9 @@ beforeEach(() => {
   sendFails = null;
   menus = [];
   menuFails = null;
+  moreFails = null;
+  moreShown = true;
+  turns = [];
   released = [];
   menuOpen = false;
   closing = 0;
@@ -270,6 +278,18 @@ beforeEach(() => {
       const { paths, cut } = args as { paths: string[]; cut: boolean };
       calls.push([cmd, [paths, cut]]);
       if (copyFails) throw copyFails;
+      return;
+    }
+    if (cmd === "more_options") {
+      const { paths, x, y, turn } = args as { paths: string[]; x: number; y: number; turn: number };
+      calls.push([cmd, [paths, x, y]]);
+      turns.push(turn);
+      await slow.more;
+      if (moreFails) throw moreFails;
+      return moreShown;
+    }
+    if (cmd === "no_more_options") {
+      calls.push([cmd, (args as { turn: number }).turn]);
       return;
     }
     if (cmd === "paste") {
@@ -5823,6 +5843,7 @@ for (const view of ["details", "grid", "columns"]) {
       ["Copy", "Ctrl+C"],
       ["Rename", "F2"],
       ["Delete", "Delete"],
+      ["More options", undefined],
     ]);
     expect([...document.querySelectorAll(".selected .name, .selected.name")].map((one) => one.textContent)).toEqual(["b.txt"]);
     await choose("Copy");
@@ -5891,7 +5912,7 @@ test("a right click on one of several selected entries is for all of them", asyn
   rightClick(screen.getByText("a.txt"));
 
   await opened();
-  expect(names()).toEqual(["Cut", "Copy", "Delete"]);
+  expect(names()).toEqual(["Cut", "Copy", "Delete", "More options"]);
   expect(pickedRows()).toEqual(["a.txt", "c.txt"]);
   await choose("Delete");
   expect(calls).toContainEqual(["delete", inSort("a.txt", "c.txt")]);
@@ -5915,7 +5936,7 @@ test("a search hit has the menu of an entry, and beside the hits there is none",
   await user.type(screen.getByRole("searchbox"), "tri");
   rightClick(await screen.findByText("tri-b.txt"));
   await opened();
-  expect(names()).toEqual(["Open", "Cut", "Copy", "Rename", "Delete"]);
+  expect(names()).toEqual(["Open", "Cut", "Copy", "Rename", "Delete", "More options"]);
 
   expect(rightClick(filesList())).toBe(false);
   await new Promise((r) => setTimeout(r, 20));
@@ -6103,4 +6124,131 @@ test("with the selected entry out of view the menu key opens the menu at the lis
   fireEvent.contextMenu(list, { button: 0 });
 
   await waitFor(() => expect(JSON.parse(JSON.stringify(menus[0]?.at ?? null))).toEqual({ Physical: { x: 5, y: 100 } }));
+});
+
+const callsOf = (cmd: string) => calls.filter(([one]) => one === cmd);
+
+test("More options asks for Windows' menu for all that is selected, where the menu was opened", async () => {
+  const user = await sorting();
+  await user.click(screen.getByText("a.txt"));
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByText("c.txt"));
+  await user.keyboard("{/Control}");
+  const listings = callsOf("list_dir").length;
+  fireEvent.contextMenu(screen.getByText("a.txt"), { button: 2, clientX: 40, clientY: 60 });
+  await opened();
+
+  await choose("More options");
+
+  expect(callsOf("more_options")).toEqual([["more_options", [inSort("a.txt", "c.txt"), 40, 60]]]);
+  // What was chosen there may have changed the folder.
+  await waitFor(() => expect(callsOf("list_dir").length).toBeGreaterThan(listings));
+  expect(callsOf("no_more_options")).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("More options from the menu key opens at the selected entry", async () => {
+  const user = await sorting();
+  await user.click(screen.getByText("b.txt"));
+  screen.getByText("b.txt").closest("tr")!.getBoundingClientRect = () => ({ left: 30, bottom: 70 }) as DOMRect;
+  fireEvent.contextMenu(filesList(), { button: 0 });
+  await opened();
+
+  await choose("More options");
+
+  expect(callsOf("more_options")).toEqual([["more_options", [inSort("b.txt"), 30, 70]]]);
+});
+
+test("search hits from several folders have no More options", async () => {
+  finds["two"] = {
+    hits: [
+      { ...of("a.txt", 3, 5), name: "two-a.txt" },
+      { ...of("sub\\x.txt", 1, 1), name: "two-x.txt" },
+    ],
+    truncated: false,
+  };
+  try {
+    const user = await sorting();
+    await user.type(screen.getByRole("searchbox"), "two");
+    await user.click(await screen.findByText("two-a.txt"));
+    await user.keyboard("{Control>}");
+    await user.click(screen.getByText("two-x.txt"));
+    await user.keyboard("{/Control}");
+
+    rightClick(screen.getByText("two-a.txt"));
+
+    await opened();
+    expect(names()).toEqual(["Cut", "Copy", "Delete"]);
+  } finally {
+    delete finds["two"];
+  }
+});
+
+for (const how of ["a click", "a key"]) {
+  test(`${how} while Windows' menu is loading calls it off`, async () => {
+    let done = () => {};
+    slow.more = new Promise((resolve) => (done = resolve));
+    const user = await sorting();
+    rightClick(screen.getByText("a.txt"));
+    await opened();
+    await choose("More options");
+    const tab = screen.getByRole("tabpanel");
+    expect(tab.classList).toContain("waiting");
+    expect(callsOf("no_more_options")).toEqual([]);
+
+    if (how === "a click") await user.click(screen.getByText("b.txt"));
+    else await user.keyboard("{ArrowDown}");
+
+    expect(callsOf("no_more_options")[0]).toEqual(["no_more_options", turns[0]]);
+    expect(tab.classList).not.toContain("waiting");
+    moreShown = false;
+    const listings = callsOf("list_dir").length;
+    await act(async () => done());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(callsOf("list_dir")).toHaveLength(listings);
+
+    // And nothing is called off by what comes after.
+    const before = callsOf("no_more_options").length;
+    await user.keyboard("{ArrowDown}");
+    expect(callsOf("no_more_options")).toHaveLength(before);
+  });
+}
+
+test("the next request for Windows' menu has a higher number than the last", async () => {
+  await sorting();
+  for (const count of [1, 2]) {
+    rightClick(screen.getByText("a.txt"));
+    await opened(count);
+    await choose("More options");
+  }
+  expect(turns[1]).toBeGreaterThan(turns[0]);
+});
+
+test("a menu of Windows' that a click came too late for still has its outcome told", async () => {
+  let done = () => {};
+  slow.more = new Promise((resolve) => (done = resolve));
+  const user = await sorting();
+  rightClick(screen.getByText("a.txt"));
+  await opened();
+  await choose("More options");
+  await user.click(screen.getByText("b.txt"));
+  moreFails = "it broke";
+  await act(async () => done());
+
+  expect(screen.getByRole("alert").textContent).toContain("it broke");
+});
+
+test("the mouse no longer says busy once Windows' menu has the keyboard", async () => {
+  let done = () => {};
+  slow.more = new Promise((resolve) => (done = resolve));
+  await sorting();
+  rightClick(screen.getByText("a.txt"));
+  await opened();
+  await choose("More options");
+  expect(screen.getByRole("tabpanel").classList).toContain("waiting");
+
+  act(() => void window.dispatchEvent(new Event("blur")));
+
+  expect(screen.getByRole("tabpanel").classList).not.toContain("waiting");
+  await act(async () => done());
 });

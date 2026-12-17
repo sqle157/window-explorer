@@ -608,6 +608,11 @@ main > .pane {
   white-space: nowrap;
 }
 
+.waiting,
+.waiting * {
+  cursor: progress !important;
+}
+
 .finder .hit .where,
 .finder footer {
   color: GrayText;
