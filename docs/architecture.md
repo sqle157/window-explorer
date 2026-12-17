@@ -1061,8 +1061,8 @@ Win+E goes through a registered class (`{52205fd8-5dfb-447d-801a-d0b52f2e83e1}`,
 | 2 | Looking at and opening a file in an archive | 1 | done, see "Slice 2: looking at and opening a file in an archive" |
 | 3 | Copying out of an archive | 1 | done, see "Slice 3: copying out of an archive" |
 | 4 | The app stays in the tray | — | done, see "Slice 4: the app stays in the tray" |
-| 5 | The search box on Alt+Space | 4 | next |
-| 6 | Win+E | 4 | |
+| 5 | The search box on Alt+Space | 4 | done, see "Slice 5: the search box on Alt+Space" |
+| 6 | Win+E | 4 | next |
 
 Slice 1 comes first: every archive slice rests on the shell being usable from the core, and fast enough. It starts by measuring that from Rust, for a zip of 50,000 files and for a `rar`. If a zip of some thousand files takes over a second, zip gets a library, weighed there; the other formats stay with the shell. Slice 6 starts by trying the registry entry by hand, which needs the user's yes; if this build ignores it, the choice is between catching the key while the app runs and dropping the slice.
 
@@ -1172,6 +1172,29 @@ Closing the window hides it. A click on the icon in the notification area, or st
 Tauri's own `tray-icon` feature, already in the lock file.
 
 Checked in the running app: two panes, closed and brought back, also maximised and minimised; a second start while hidden; a file added meanwhile; a sound in Quick Look; a 12 GB copy; a "replace or skip" question left open; Quit with a copy from an archive there; the end of the session as Windows' Restart Manager asks for it (0.1 s); the indexer, running on while hidden and ended 2 s after Quit. The click and the menu were driven by the messages Windows sends for them, not by hand. Not tried: a real sign-out; restarting the taskbar, after which the library puts the icon back by its source.
+
+### Slice 5: the search box on Alt+Space (2026-12-17)
+
+Alt+Space in any program opens a small box, on the screen the mouse is on, with the keyboard in it. It finds names on every indexed drive as one types. Enter opens a file, or shows a folder or an archive in the app; Ctrl+Enter shows the entry in its folder in the app; Escape, Alt+Space again or a click elsewhere closes it, and the keyboard goes back to the program before.
+
+- **The key** is Windows' own `RegisterHotKey`, on a thread of its own, rather than Tauri's plugin: one call, no dependency. If another program has it, "Search" in the tray menu says so and opens the box. Without a box the key is not taken.
+- **The box is a second window, made at start and hidden.** Made at first use, it lost the keyboard at once and closed itself. Cost, debug build, median of 6 starts: the first rows after 557 ms instead of 496, and 51 MB.
+- **It asks the index only.** Without one it says so: a walk through one folder would not be every drive.
+- **Best names first:** the name itself, then names that start with the text, then the rest, 50 of them. Known limit: the index gives 500 in no useful order, so for a word in very many names the right one may not be among them. The fix is an order in the indexer.
+- **Enter before the hits are there** waits for them and opens the first, never one left from the text before.
+- **What is shown in the app** comes in a tab of its own in the active pane (event `show-entry`); an open Quick Look closes. With hidden entries off, a hidden one is not selected, only its folder opens.
+- **Closing the main window** no longer ends the app by itself, with the box there: without a tray icon it now quits.
+
+Found on the way: going Up in a long list selected the folder left but did not bring it into view. `go` now does, for every way in.
+
+Checked in the real app with real key presses and the index running: the box over another program, with the main window open and closed, in front 2 to 9 ms after the key; text typed at once arrives; Enter at once, Ctrl+Enter, Enter on a folder, Escape, the key twice, a click elsewhere, a right click in the field; the tray menu, Quit (the indexer ends too), and the key held by another program. The core answers in 35 to 150 ms, once 333 for a first search.
+
+Two faults only the real app showed, not the tests:
+
+- WebView2's `scrollIntoView` returns a promise. Returned from an effect, React called it to clean up, and the box stayed blank after its first search. The tests' stand-in now returns one as well.
+- The list of a tab just opened has no height for its first four or so frames, and measures with a row that looks like the selected one. The jump to the selected row repeats until the list can scroll. No test covers this: the test page has no layout.
+
+Not checked: a second screen with another scale, and an input method's list of candidates.
 
 ## Deferred
 
