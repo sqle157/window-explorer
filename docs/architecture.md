@@ -93,6 +93,7 @@ Two Rust crates: `src-tauri` (the app's core) and `indexer` (the elevated search
 4. **Views** — grid and Miller columns, shell icons and thumbnails.
 5. **Preview** — pane and Spacebar Quick Look (images, video, PDF through WebView2; code through shiki).
 6. **Extras** — archives as folders, launcher hotkey, Win+E takeover.
+7. **Daily use** — sorting, drag and drop, context menu, installer.
 
 ## Milestone 2: instant search
 
@@ -1212,6 +1213,118 @@ Known limits: without the app running, or with a program running as administrato
 
 Checked in the real app with real key presses: from behind, the tray, minimised, with the app in front and over the search box, the window is in front after 125 to 172 ms, with no Explorer window and no Start menu; typing, Win+Shift+E, Win+D, Alt+Space and Ctrl+T as before; off, and after Quit, Windows' Explorer; still on after a restart. Not checked: a program running as administrator in front, and a hook dropped by Windows.
 
+## Milestone 7: daily use
+
+Done when: in the running app, installed under `Program Files`, a click on a column header sorts the folder by it and the tab still has that order after a restart; files can be dragged between this app and other programs in both directions, and between its panes; and a right click on an entry offers what can be done with it, Windows' own entries included.
+
+Order agreed with the user (2026-12-17): sorting, drag and drop, context menu, installer.
+
+Out of scope: grouping; more columns (type, date created); sorting search hits, which are only the first 500 of what there is; permanent delete and in-app undo; dragging into an archive; dragging with the right button; signing, auto-update and an installer for anyone else; starting with Windows and the indexer as a service.
+
+Assumed, not asked:
+- Folders stay above files whatever the order is.
+- Each tab has an order of its own, as it has a view. A new tab takes the order of the tab it was opened from.
+- Names sort as in Explorer: `file2` before `file10`.
+- A drop does what Explorer's does: it moves on the same drive and copies to another; Ctrl copies, Shift moves.
+- The installer is for this machine. Its "unknown publisher" warning stays.
+
+### What was checked first (2026-12-17)
+
+Read in the code and the documentation, not tried:
+
+- The core sorts by lower-cased name (`listing::list_dir`). The page never sorts: row numbers stand for entries in the selection, the scroll position and the keyboard, so a new order has to carry the selection over by path, as `reload` does.
+- On Windows, Tauri puts its own drop handler in place of WebView2's. While it is there, dragging as web pages do it does not work inside the window, not even from pane to pane. It gives the page the paths and the position, not the keys held, and offers "copy" as the only effect.
+- Nothing in Tauri starts a drag out of the window. That is Windows' `DoDragDrop`, called by the core.
+- `send` already copies and moves named entries into a folder, but only into one that is open here (`open_here`). A folder's row is not.
+- The tray already uses Tauri's native menus, which can also be opened at the mouse.
+- The indexer is started from the folder the app lies in (`indexer::beside`), and only a debug build looks elsewhere. The bundle does not contain it yet: an installed app today would have no instant search.
+- The installed app and `pnpm tauri dev` would have the same identifier. The second one started would hand over to the first and exit, and they would share one session file.
+
+### Decisions that are expensive to reverse
+
+1. **The core orders by name, the page by anything else.** Names need Windows' own comparison (`StrCmpLogicalW`); dates and sizes are numbers the page already has. So a click on a header does not read the folder again. Trade-off: two places know about order.
+2. **Every drag is a Windows drag**, also from one pane to the other. One way in and one way out, and other programs see real files. Trade-off: the page cannot draw the drag itself, and tests of the page stop at the calls to the core.
+3. **A drop may go into a folder shown in an open folder**, not only into the open one. The core checks that the parent is open here and that the target is a real folder. This widens what the page may name as a target by one level, and no further.
+4. **Windows' own menu runs inside this app's process**, with the extensions other programs put into it. That is the only way to have "Open with", "Properties" or 7-Zip's entries. Trade-off: a bad extension can take the app down. It is therefore behind an entry of our own menu and loaded only when asked for.
+5. **The app is installed for the whole machine** (`perMachine`, NSIS), so that only an administrator can replace `indexer.exe`. Trade-off: every update asks for administrator rights.
+
+The session file gets one more list per pane, beside `views`. Older files load without it, and older builds ignore it. The indexer does not change in this milestone.
+
+### Slices
+
+| # | Slice | Depends on | Status |
+|---|---|---|---|
+| 1 | Sort by column | — | next |
+| 2 | The order is kept in the session | 1 | |
+| 3 | Dragging files in | — | |
+| 4 | Dragging files out, and between panes | 3 | |
+| 5 | A menu on the right click | — | |
+| 6 | Windows' own menu | 5 | |
+| 7 | Installed under `Program Files` | — | |
+
+The riskiest unknown is in slice 4: whether a drag started by the core, off a mouse press that WebView2 has, runs without holding up the window. Slice 3 therefore starts with a throwaway try of both directions. If a drag out does not work, slice 4 is cut to what does, and `send`'s keys stay the way between panes. Slices 1, 2, 5, 6 and 7 do not depend on the answer, which is why sorting can come first.
+
+Slice 7 can be done at any time, and should come first if the app is used daily from a build folder already: a replaced `indexer.exe` there would be elevated by the next accepted prompt.
+
+**1. Sort by column** — a click on Name, Modified or Size in the details view → the page's order of the open folder.
+- Given a folder with `file10`, `file2` and a folder `b`, when it is listed, then `b` comes first, then `file2`, then `file10`.
+- Given a folder in the details view, when Size is clicked, then files go by size, folders stay above them, and the header says which column and direction; a second click turns the order round.
+- Given files of the same size or date, then they stay in order of name.
+- Given entries are selected, when the order changes, then the same entries are selected, and the keyboard's one is in view.
+- Given a folder sorted by date, when it changes from outside, F5 is pressed or a file is renamed, then it is listed in that order again, with the selection kept.
+- Given a sorted tab, when another folder is opened in it or its view changes, then the order holds, in the grid and in every column as well.
+- Given search hits are shown, then the headers do nothing and say so to a screen reader; back in the folder the order is as before.
+- Given the headers, then they can be reached and pressed with the keyboard.
+- Given 100,000 files, when a header is clicked, then the new order shows within 300 ms (release build, measured).
+
+**2. The order is kept in the session** — one more list per pane in the session file.
+- Given tabs sorted differently, when the app starts again, then each has its order.
+- Given a session file from before this slice, or an order this build does not know, then the tab loads, sorted by name.
+
+**3. Dragging files in** — from another program onto a pane.
+- First, thrown away after: a drag in and a drag out by hand, in a release build. To answer: does the drag out start, does the window go on drawing, what does Explorer do with its file after a drop answered with "copy", and how are the keys held read.
+- Given files dragged from Explorer onto a pane, when they are dropped, then they are in its folder, moved or copied as assumed above, with Windows' own progress and questions.
+- Given the drag is over a folder's row, then that row is marked, and the drop goes into it.
+- Given the window is split, then the drop goes into the pane under the mouse, not the active one.
+- Given a drop on an archive, on search hits or on a folder that is gone, then nothing is copied and the app says why.
+- Given a folder dropped into itself or where it already is, then nothing changes.
+- Given a target whose parent is not open here, then the core refuses it.
+- Given the drag leaves the window or Escape is pressed, then no mark is left and nothing happened.
+
+**4. Dragging files out, and between panes** — the core starts the drag with the entries selected.
+- Given selected entries, when they are dragged into Explorer or onto a program, then it receives all of them.
+- Given a drag from one pane to the other, or onto a folder's row, then it does what slice 3 does.
+- Given an entry that is not selected is dragged, then it alone is selected and dragged.
+- Given a press that moves only a few pixels, then it is a click, and a double click still opens.
+- Given entries in an archive, then they can be dragged out and are copied, never moved.
+- Given Escape or a drop where nothing takes it, then nothing changed, and the list has the keyboard.
+- Given a name being typed or a drag in the preview, then no file drag starts.
+
+**5. A menu on the right click** — Tauri's native menu, weighed in the slice against one drawn by the page.
+- Given an entry, when it is right-clicked, then it is selected, and the menu offers Open, Cut, Copy, Rename and Delete with their keys; each does what its key does.
+- Given several entries are selected, when one of them is right-clicked, then all stay selected and the menu is for all.
+- Given the empty part of a folder, then the menu offers Paste, New folder and Refresh.
+- Given an archive or search hits, then what cannot be done there is not on offer.
+- Given the menu key or Shift+F10, then the menu opens at the selected entry.
+- Given the menu is closed without a choice, then nothing changed and the list has the keyboard.
+
+**6. Windows' own menu** — "More options" in the menu of slice 5.
+- Given a file, when "More options" is chosen, then Windows' menu for it opens, with "Open with", "Properties" and what other programs added.
+- Given several entries of one folder, then it is for all of them.
+- Given an entry there changes the folder, then the list follows.
+- Given an extension that takes seconds to load, then the window goes on working meanwhile.
+- Given an entry in an archive, or one that is gone, then "More options" is not on offer, or the app says why.
+- Given a path that is not full and plain, then the core refuses it.
+
+**7. Installed under `Program Files`** — one NSIS installer with the app and the indexer.
+- Given the installer is run, then the app is in the Start menu and starts as a normal user, and instant search works after the usual prompt.
+- Given the installed folder, when a normal user's program tries to replace `indexer.exe`, then Windows refuses.
+- Given a newer installer is run over it, with the app in the tray, then both programs are replaced and the session is kept.
+- Given it is uninstalled, then both programs are gone, and no process is left.
+- Given the installed app is running, when `pnpm tauri dev` is started, then it opens a window of its own with a session of its own.
+- Given no network, then it installs all the same.
+- Running the installer on this machine needs the user's yes at the time.
+
 ## Deferred
 
 | Deferred | What would resolve it |
@@ -1219,17 +1332,17 @@ Checked in the real app with real key presses: from behind, the tray, minimised,
 | Streaming a folder listing in chunks | A real folder taking visibly long to appear; 100k files loads in ~0.3–0.7 s without it. |
 | File names that are not valid UTF-16 (unpaired surrogates) | They list with a replacement character and cannot be opened. Fix by passing paths as UTF-16 units when one is actually met. |
 | Leaving hidden entries out of search results | A hit is shown whatever it is, dimmed if it is hidden itself; one inside a hidden folder (`AppData`) is not even dimmed. Leaving them out means knowing whether any folder above a hit is hidden, which the index does not hold: a change to the indexer's records. |
-| Sorting by column, grouping | Cut from milestone 4. The listing comes sorted by name, folders first; sorting is the first view option a daily driver will miss and gets its own slice after the six. |
+| Grouping | Cut from milestone 4. Sorting by column is milestone 7, slices 1 and 2. |
 | Telling the user a drive is not followed (no change journal) | Needs a field in the pipe reply and a line in the UI. Worth it once someone is surprised by a stale drive; on this machine that is D:. |
 | Exact hard links during loading, double renames, reclaiming removed names | See slice 6's known limits; each has its fix named in a `ponytail:` comment in `indexer/src/index.rs`. |
 | Persisted search index | Startup enumeration measured as too slow in the milestone 2 spike. |
 | UAC elevating with a different admin account | The pipe then belongs to that account and the app cannot connect; search falls back to the folder walk. Pass the app user's identity to the indexer if the machine is ever set up that way. |
-| Indexer installed where only admins can write (`Program Files`) | Needed before the app is trusted with daily use outside this repo: today a replaced `indexer.exe` would be elevated by the next accepted prompt. Comes with the installer. |
+| Indexer installed where only admins can write (`Program Files`) | Needed before the app is trusted with daily use outside this repo: today a replaced `indexer.exe` would be elevated by the next accepted prompt. Milestone 7, slice 7. |
 | Restarting a dead indexer | Needs a button, since it means a new prompt. One app instance is done (milestone 3, slice 8). |
-| Drag-and-drop, permanent delete, in-app undo, context menus | Cut from milestone 3. Drag-and-drop is the first one a daily driver will miss; it gets its own slice after the eight. |
+| Permanent delete, in-app undo | Cut from milestone 3. Drag and drop and the context menu, cut with them, are milestone 7, slices 3 to 6. |
 | Indexer as a Windows service (no UAC prompt per launch) | The per-launch prompt becoming annoying in daily use. |
 | A library for reading zip | The shell takes 0.75 s for each folder of a zip of 10,000 files. Worth it once such zips are opened often; see milestone 6, slice 1. |
 | Changing archives, search inside them | Cut from milestone 6. |
 | Starting with Windows | Cut from milestone 6: the indexer would ask for administrator rights at every sign-in. Comes with the indexer as a service. |
 | Custom copy engine | See "Expensive to reverse" 3. |
-| Installer, signing, auto-update | The app being given to someone else. |
+| Signing, auto-update | The app being given to someone else. An installer for this machine is milestone 7, slice 7. |
