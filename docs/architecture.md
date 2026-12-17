@@ -1259,8 +1259,8 @@ The session file gets one more list per pane, beside `views`. Older files load w
 | 3 | Dragging files in | — | done, see "Slice 3: dragging files in" |
 | 4 | Dragging files out, and between panes | 3 | done, see "Slice 4: dragging files out" |
 | 5 | A menu on the right click | — | done, see "Slice 5: a menu on the right click" |
-| 6 | Windows' own menu | 5 | next |
-| 7 | Installed under `Program Files` | — | |
+| 6 | Windows' own menu | 5 | done, see "Slice 6: Windows' own menu" |
+| 7 | Installed under `Program Files` | — | next |
 
 The riskiest unknown is in slice 4: whether a drag started by the core, off a mouse press that WebView2 has, runs without holding up the window. Slice 3 therefore starts with a throwaway try of both directions. If a drag out does not work, slice 4 is cut to what does, and `send`'s keys stay the way between panes. Slices 1, 2, 5, 6 and 7 do not depend on the answer, which is why sorting can come first.
 
@@ -1396,6 +1396,8 @@ Checked in the running app with real drags: one and two files into Explorer, wit
 | In an archive | Open, Copy; beside the entries Refresh |
 | Beside search hits, or in the columns of other folders | no menu |
 
+Slice 6 added "More options" to the first two.
+
 - **Windows' native menu, opened by the page** (`@tauri-apps/api/menu`), weighed against one drawn by the page: it reaches beyond the window, has the keyboard and screen readers built in, and slice 6 needs a native one. It took no Rust and no permission that was not there. Trade-off: Windows' looks, light also over the dark window.
 - **Each entry calls what its key calls** (`choose` in `Tab`), on the tab as last drawn. If what was selected has changed since the menu was opened, nothing is done and the pane says so: Delete would otherwise fall on the next file.
 - **One menu call at a time, in the whole window** (`lastMenu`). Tauri's `popup` holds the lock on the page's menus until the menu closes, and making or releasing one waits for that lock on the window's own thread: the first build released the last menu while the next one opened, and the window hung for good. A menu is released before the next one is made, and not earlier, since a choice is reported after its menu has closed.
@@ -1406,6 +1408,21 @@ Checked in the running app with real drags: one and two files into Explorer, wit
 Left out: Open for several entries (Enter opens one), greying out Paste when the clipboard holds no files, a menu on tabs.
 
 Checked in the running app with a real mouse and keys: on an entry, two entries, beside them, in an archive and below the window's edge; Escape and a click elsewhere, then the arrow keys; Rename, Copy, Open, Paste, New folder, Delete and Refresh chosen by their letters; Shift+F10 and the menu key; a file deleted by another program meanwhile. Not checked there: Cut, search hits, the grid and the columns, a screen scaled to other than 100%.
+
+### Slice 6: Windows' own menu (2026-12-17)
+
+"More options", last in the menu for entries of one folder, opens Windows' own menu for them, with "Open with", "Properties" and what other programs added. Not for what is in an archive, and not for search hits from several folders: Windows has no menu for those.
+
+Measured in a program of its own, with the extensions of this machine: 1.7 s for the first file and 0.2 to 1.1 s after that, 4 to 5 s for 300 files. In the running app 0.9 s at first and 0.2 s later.
+
+- **On a thread of its own** (`shell_menu.rs`), with a hidden window of its own for what Windows asks while the menu is open. Commands took 9 to 15 ms while it loaded and while it was open.
+- **The hidden window is not tied to the app's.** Otherwise an extension that hangs while loading would hang the app's input with it. Dialogs of what is chosen do belong to the app's window, as those of a copy or delete do.
+- **A click or a key while it loads calls it off**, and so does going to another program: the next key, Delete say, could otherwise fall on the menu of another file. The page numbers its requests, because a request and its being called off may reach the core in either order. A key pressed in the few milliseconds before the menu opens can still come too late.
+- **The thread stays until what was chosen is done with it** (`SHCreateThreadRef`): the window of Properties is this app's. What was cut or copied there is handed to Windows before it ends.
+
+Known limits: a crash in another program's extension takes the app down; "Open" on a folder there opens Explorer; there is no Rename there, and none of it for the folder itself; a file deleted there stays in a list of search hits until the next search; the app's title bar looks inactive while the menu is open.
+
+Checked in the running app with a real mouse and keys: the menu on a file, two files and a folder, from the mouse and the menu key; Escape, then the arrow keys; the list under "Open with"; Properties left open and closed; Create shortcut for two files; a cut pasted afterwards; Delete, with the list following; a click and a key while it loads; a file gone meanwhile. After twelve menus the app had ten more threads, and three half a minute later. Not checked: choosing any entry of another program, an extension that hangs or crashes, search hits, a screen scaled to other than 100%.
 
 ## Deferred
 
