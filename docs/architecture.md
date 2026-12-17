@@ -1257,8 +1257,8 @@ The session file gets one more list per pane, beside `views`. Older files load w
 | 1 | Sort by column | — | done, see "Slice 1: sort by column" |
 | 2 | The order is kept in the session | 1 | done, see "Slice 2: the order is kept in the session" |
 | 3 | Dragging files in | — | done, see "Slice 3: dragging files in" |
-| 4 | Dragging files out, and between panes | 3 | next |
-| 5 | A menu on the right click | — | |
+| 4 | Dragging files out, and between panes | 3 | done, see "Slice 4: dragging files out" |
+| 5 | A menu on the right click | — | next |
 | 6 | Windows' own menu | 5 | |
 | 7 | Installed under `Program Files` | — | |
 
@@ -1371,6 +1371,20 @@ Tried first, in a throwaway app (release build, real mouse input, real Explorer 
 Left out: the files' ghost picture over our window, the menu of a drag with the right button, shortcuts, opening a folder by resting on it, scrolling at the edge, dropping on a tab.
 
 Checked in the running app with real drags from Explorer: into the folder, onto a row, with Ctrl and Shift, a folder, with Alt, into the other pane on another drive, ended by Escape, over the search box, over an archive and over hits. Not checked: programs other than Explorer, a network share, a screen scaled to other than 100%.
+
+### Slice 4: dragging files out, and between panes (2026-12-17)
+
+The entries selected are dragged with the mouse, from any of the three views, into another program, the other pane or a folder's row. One that is not selected is selected alone and dragged. Between panes it is slice 3's drop that puts the files there.
+
+- **The page starts it, the core runs it.** More than 4 px from where an entry was pressed, the page names the entries to `drag_out`; `drag.rs` runs Windows' own drag on a thread of its own, and answers when it is over. Commands took 5 to 9 ms meanwhile.
+- **Escape is asked for by the drag itself** (`GetAsyncKeyState`): the key press goes to WebView2, which is why slice 3's try did not hear it. Meanwhile the page passes no key on to its list.
+- **Let go just as the drag begins,** Windows noticed only at the next movement of the mouse, 0.7 s later in the try, and would have dropped there. The core therefore moves the mouse by nothing for the first second; it was then noticed within 130 ms, mostly 20. Already let go before that, or let go and pressed on something else, no drag starts (the list of 3,000 files takes 64 ms to make; the second press was not caught in the running app, only in a test).
+- **What is in an archive can only be copied.** It is offered as the shell's own list, as on the clipboard (`archive::data`). Explorer took 80 MB out of a zip after the drag's thread had ended.
+- **Nothing is deleted here.** Explorer moves the files itself. A program that answers "moved" and leaves the deleting to us leaves the file in both places.
+
+Left out: dragging from the columns above and beside the tab's own, with the right button, and selecting by drawing a box. Search hits moved away by a drag stay listed until the next search.
+
+Checked in the running app with real drags: one and two files into Explorer, with Ctrl, 3,000 onto a row, 80 MB out of a zip, a search hit; one into the other pane on another drive and back with Shift, onto a row, where it is already, out of a zip; Escape over Explorer, over a pane and with hits shown, which stay; 3 px, a double click, quick flicks. Not checked: programs other than Explorer, a screen scaled to other than 100%, a mouse with its buttons swapped.
 
 ## Deferred
 
