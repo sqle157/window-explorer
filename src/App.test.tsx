@@ -2069,13 +2069,19 @@ test("after the second pane is closed Ctrl+Shift+C does nothing", async () => {
 
 // The session: tabs and panes saved as they change, and brought back at start.
 const lastSaved = () => savedSessions[savedSessions.length - 1];
-// One pane's session; every tab in details unless `views` says otherwise.
-const onePane = (tabs: unknown[], front = 0, views: unknown[] = tabs.map(() => "details")) => ({
+const byName = { by: "name", down: false };
+// One pane's session; every tab in details and by name unless told otherwise.
+const onePane = (
+  tabs: unknown[],
+  front = 0,
+  views: unknown[] = tabs.map(() => "details"),
+  orders: unknown[] = tabs.map(() => byName),
+) => ({
   split: false,
   active: 0,
   hidden: false,
   preview: false,
-  panes: [{ tabs, views, front }],
+  panes: [{ tabs, views, orders, front }],
 });
 
 test("with no session the app starts on the home folder", async () => {
@@ -2196,8 +2202,8 @@ test("splitting and closing the second pane save the session", async () => {
       hidden: false,
       preview: false,
       panes: [
-        { tabs: [HOME], views: ["details"], front: 0 },
-        { tabs: [HOME], views: ["details"], front: 0 },
+        { tabs: [HOME], views: ["details"], orders: [byName], front: 0 },
+        { tabs: [HOME], views: ["details"], orders: [byName], front: 0 },
       ],
     }),
   );
@@ -5261,4 +5267,73 @@ test("Ctrl+Shift+1, 2 and 3 sort by name, date and size, in every view", async (
   await waitFor(() => expect(colRows(own()).map(rowName)).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
   sortKey(3);
   expect(colRows(own()).map(rowName)).toEqual(["old", "sub", "a.txt", "c.txt", "b.txt"]);
+});
+
+test("a tab's order is saved with the session, each tab with its own", async () => {
+  const user = await sorting();
+
+  await user.click(header("Size"));
+  const bySize = { by: "size", down: true };
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([SORT], 0, ["details"], [bySize])));
+
+  await user.click(screen.getByRole("button", { name: "New tab" }));
+  await waitFor(() => expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
+  await user.click(header("Modified"));
+  await user.click(header("Modified"));
+  const oldestFirst = { by: "modified", down: false };
+  await waitFor(() => expect(lastSaved()).toEqual(onePane([SORT, SORT], 1, undefined, [bySize, oldestFirst])));
+});
+
+test("the tabs of the last session come back in their orders", async () => {
+  session = onePane([SORT, SORT], 0, undefined, [{ by: "size", down: true }, { by: "modified", down: false }]);
+  const user = start();
+
+  await waitFor(() => expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
+  expect(sortOf("Size")).toBe("descending");
+
+  await user.click(screen.getAllByRole("tab")[1]);
+  expect(inRows()).toEqual(["old", "sub", "b.txt", "c.txt", "a.txt"]);
+  expect(sortOf("Modified")).toBe("ascending");
+  // Only the tab in front has changed.
+  await waitFor(() => expect(lastSaved()).toEqual({ ...(session as object), panes: [{ ...onePane([SORT, SORT], 1).panes[0], orders: [{ by: "size", down: true }, { by: "modified", down: false }] }] }));
+});
+
+test("two panes come back each with its tabs' orders", async () => {
+  const pane = (order: unknown) => ({ tabs: [SORT], views: ["details"], orders: [order], front: 0 });
+  session = { split: true, active: 0, panes: [pane({ by: "size", down: true }), pane({ by: "name", down: true })] };
+  start();
+
+  const rowsOf = (name: string) =>
+    [...screen.getByRole("group", { name }).querySelectorAll("td.name")].map((td) => td.textContent);
+  await waitFor(() => expect(rowsOf("Left pane")).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
+  await waitFor(() => expect(rowsOf("Right pane")).toEqual(["sub", "old", "c.txt", "b.txt", "a.txt"]));
+});
+
+test("a session saved before orders opens every tab by name", async () => {
+  // As the core answers for such a file: no orders.
+  session = { split: false, active: 0, hidden: false, preview: false, panes: [{ tabs: [SORT], views: ["details"], orders: null, front: 0 }] };
+  start();
+
+  await waitFor(() => expect(inRows()).toEqual(["old", "sub", "a.txt", "b.txt", "c.txt"]));
+  expect(sortOf("Name")).toBe("ascending");
+  // Its file is left as it is until something changes.
+  await new Promise((r) => setTimeout(r, 50));
+  expect(savedSessions).toEqual([]);
+});
+
+test("an order the app does not know opens by name, and the tabs keep their own orders", async () => {
+  // The second tab is no folder and is dropped; its order goes with it.
+  session = onePane([SORT, 5, SORT, SORT], 0, undefined, [{ by: "colour", down: true }, byName, { by: "size", down: true }, 7]);
+  const user = start();
+
+  const tabs = [
+    ["old", "sub", "a.txt", "b.txt", "c.txt"],
+    ["old", "sub", "b.txt", "a.txt", "c.txt"],
+    ["old", "sub", "a.txt", "b.txt", "c.txt"],
+  ];
+  await waitFor(() => expect(tabNames()).toHaveLength(3));
+  for (const [at, rows] of tabs.entries()) {
+    await user.click(screen.getAllByRole("tab")[at]);
+    await waitFor(() => expect(inRows()).toEqual(rows));
+  }
 });

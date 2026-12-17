@@ -18,6 +18,9 @@ pub struct Pane {
     /// views has none.
     #[serde(default)]
     pub views: serde_json::Value,
+    /// What each tab's entries are sorted by, kept in the same way.
+    #[serde(default)]
+    pub orders: serde_json::Value,
     pub front: usize,
 }
 
@@ -90,9 +93,10 @@ mod tests {
                 Pane {
                     tabs: vec![Some("C:\\Users".into()), None],
                     views: serde_json::json!(["grid", "details"]),
+                    orders: serde_json::json!([{"by": "size", "down": true}, {"by": "name", "down": false}]),
                     front: 1,
                 },
-                Pane { tabs: vec![Some("D:\\Phim ảnh".into())], views: serde_json::json!(["details"]), front: 0 },
+                Pane { tabs: vec![Some("D:\\Phim ảnh".into())], views: serde_json::json!(["details"]), orders: serde_json::json!([{"by": "modified", "down": false}]), front: 0 },
             ],
         }
     }
@@ -107,14 +111,14 @@ mod tests {
     }
 
     #[test]
-    fn a_session_saved_before_views_and_the_preview_loads_with_none() {
+    fn a_session_saved_before_views_orders_and_the_preview_loads_with_none() {
         let file = scratch("before-views").join("session.json");
         let before = r#"{"version":1,"split":false,"active":0,"panes":[{"tabs":["C:\\Users",null],"front":1}]}"#;
         fs::write(&file, before).unwrap();
 
         let session = load(&file).unwrap();
 
-        let pane = Pane { tabs: vec![Some("C:\\Users".into()), None], views: serde_json::Value::Null, front: 1 };
+        let pane = Pane { tabs: vec![Some("C:\\Users".into()), None], views: serde_json::Value::Null, orders: serde_json::Value::Null, front: 1 };
         assert_eq!(session, Session { split: false, active: 0, hidden: false, preview: false, panes: vec![pane] });
     }
 
@@ -130,6 +134,23 @@ mod tests {
             let session = load(&file).expect(views);
 
             assert_eq!(session.panes[0].tabs, [Some("C:\\Users".to_string())], "{views}");
+        }
+    }
+
+    #[test]
+    fn the_orders_are_kept_whatever_they_are() {
+        // The last ones make no sense: the page's to judge, not a reason to lose the tabs.
+        for orders in [r#"[{"by":"size","down":true}]"#, "[7]", "\"size\"", "{}"] {
+            let file = scratch("orders").join("session.json");
+            let before = format!(
+                r#"{{"version":1,"split":false,"active":0,"panes":[{{"tabs":["C:\\Users"],"orders":{orders},"front":0}}]}}"#
+            );
+            fs::write(&file, before).unwrap();
+
+            save(&file, &load(&file).expect(orders)).unwrap();
+
+            let after = fs::read_to_string(&file).unwrap();
+            assert!(after.contains(&format!(r#""orders":{orders}"#)), "{orders}: {after}");
         }
     }
 
@@ -166,7 +187,7 @@ mod tests {
         let dir = scratch("replace");
         let file = dir.join("session.json");
         save(&file, &two_panes()).unwrap();
-        let one = Session { split: false, active: 0, hidden: false, preview: false, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), front: 0 }] };
+        let one = Session { split: false, active: 0, hidden: false, preview: false, panes: vec![Pane { tabs: vec![None], views: serde_json::json!(["details"]), orders: serde_json::Value::Null, front: 0 }] };
 
         save(&file, &one).unwrap();
 

@@ -1598,8 +1598,8 @@ function Tab({
 
 type Open = { id: number; start: string | null; at?: string; path: string | null; view: View; order: Order };
 /// A pane as the session keeps it: each tab's folder and, in the same order,
-/// its view; and the tab in front.
-type Kept = { tabs: (string | null)[]; views: View[]; front: number };
+/// its view and what it is sorted by; and the tab in front.
+type Kept = { tabs: (string | null)[]; views: View[]; orders: Order[]; front: number };
 type Session = { split: boolean; active: number; hidden: boolean; preview: boolean; panes: Kept[] };
 
 /// What a tab is called: its folder's name, or the whole path for a drive.
@@ -1656,7 +1656,7 @@ function Pane({
 }) {
   const [tabs, setTabs] = useState<Open[]>(() =>
     (first?.tabs ?? [start]).map(
-      (start, at): Open => ({ id: ids.current++, start, path: null, view: first?.views[at] ?? "details", order: BY_NAME }),
+      (start, at): Open => ({ id: ids.current++, start, path: null, view: first?.views[at] ?? "details", order: first?.orders[at] ?? BY_NAME }),
     ),
   );
   const [front, setFront] = useState(() => tabs[first?.front ?? 0].id);
@@ -1755,6 +1755,7 @@ function Pane({
   const kept = JSON.stringify({
     tabs: tabs.map((tab) => tab.path ?? tab.start),
     views: tabs.map((tab) => tab.view),
+    orders: tabs.map((tab) => tab.order),
     front: tabs.findIndex((tab) => tab.id === front),
   });
   useEffect(() => onTabs(JSON.parse(kept)), [kept]);
@@ -1832,20 +1833,27 @@ function sane(raw: unknown): Session | null {
   const panes = from.panes
     .slice(0, 2)
     .map((pane): Kept => {
-      // Each tab with its view, so a tab left out takes its view with it. A
-      // session from before views has none, and a view not known here (one
-      // of a later build's) is no reason to lose the tab: both are details.
+      // Each tab with its view and order, so a tab left out takes them with
+      // it. A session from before them has none, and one not known here (a
+      // later build's) is no reason to lose the tab: details, and by name.
       const views: unknown[] = Array.isArray(pane?.views) ? pane.views : [];
+      const orders: (Partial<Order> | null)[] = Array.isArray(pane?.orders) ? pane.orders : [];
       const kept = (Array.isArray(pane?.tabs) ? pane.tabs : [])
         .map((tab: unknown, at: number) => {
           const view = views[at];
-          return { tab, view: view === "grid" || view === "columns" ? (view as View) : ("details" as const) };
+          const by = HEADS.find((head) => head.by === orders[at]?.by)?.by;
+          return {
+            tab,
+            view: view === "grid" || view === "columns" ? (view as View) : ("details" as const),
+            order: by ? { by, down: orders[at]?.down === true } : BY_NAME,
+          };
         })
-        .filter((one): one is { tab: string | null; view: View } => one.tab === null || typeof one.tab === "string");
+        .filter((one): one is { tab: string | null; view: View; order: Order } => one.tab === null || typeof one.tab === "string");
       const tabs = kept.map((one) => one.tab);
       return {
         tabs,
         views: kept.map((one) => one.view),
+        orders: kept.map((one) => one.order),
         front: Number.isInteger(pane?.front) && tabs[pane.front] !== undefined ? pane.front : 0,
       };
     })
