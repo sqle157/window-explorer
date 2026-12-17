@@ -1255,8 +1255,8 @@ The session file gets one more list per pane, beside `views`. Older files load w
 | # | Slice | Depends on | Status |
 |---|---|---|---|
 | 1 | Sort by column | — | done, see "Slice 1: sort by column" |
-| 2 | The order is kept in the session | 1 | next |
-| 3 | Dragging files in | — | |
+| 2 | The order is kept in the session | 1 | done, see "Slice 2: the order is kept in the session" |
+| 3 | Dragging files in | — | next |
 | 4 | Dragging files out, and between panes | 3 | |
 | 5 | A menu on the right click | — | |
 | 6 | Windows' own menu | 5 | |
@@ -1338,6 +1338,15 @@ A click on Name, Modified or Size in the details view sorts the folder by it; a 
 Measured in the real app (debug build, whose page is the production one), 100,000 files, click to the new order on screen: 25 to 110 ms.
 
 Checked in the real app with real clicks and keys: each header twice, the keys in the grid and the columns, a file added from outside and a rename while sorted by date, two panes with orders of their own. Not checked: the order of names beside an Explorer window, only against the function Explorer uses.
+
+### Slice 2: the order is kept in the session (2026-12-17)
+
+A sorted tab is sorted the same way after a restart. Changing a tab's order saves the session, as changing its view does.
+
+- **The file:** each pane gains a list `orders` beside `views`, one per tab: `"orders":[{"by":"size","down":true}]`. It is handled as `views` is (milestone 4, slice 4): the version stays 1, the core keeps the list as it comes, and the page judges it in `sane`. An order it does not know becomes by name, and the tab stays.
+- **An older build drops the list** when it next saves. Going back to one and forward again loses the orders, nothing else.
+
+Checked in the running app: a file written without `orders` opened by name and was left as it was until a header was clicked; two tabs sorted by size and by date, oldest first, came back so after the app was ended and started again; an unknown order opened by name, with the other tab in its own.
 
 ## Deferred
 
