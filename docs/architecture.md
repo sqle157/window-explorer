@@ -1242,7 +1242,7 @@ Read in the code and the documentation, not tried:
 
 ### Decisions that are expensive to reverse
 
-1. **The core orders by name, the page by anything else.** Names need Windows' own comparison (`StrCmpLogicalW`); dates and sizes are numbers the page already has. So a click on a header does not read the folder again. Trade-off: two places know about order.
+1. **The core orders by name, the page by anything else.** Names need Windows' own order (its sort keys, see slice 1); dates and sizes are numbers the page already has. So a click on a header does not read the folder again. Trade-off: two places know about order.
 2. **Every drag is a Windows drag**, also from one pane to the other. One way in and one way out, and other programs see real files. Trade-off: the page cannot draw the drag itself, and tests of the page stop at the calls to the core.
 3. **A drop may go into a folder shown in an open folder**, not only into the open one. The core checks that the parent is open here and that the target is a real folder. This widens what the page may name as a target by one level, and no further.
 4. **Windows' own menu runs inside this app's process**, with the extensions other programs put into it. That is the only way to have "Open with", "Properties" or 7-Zip's entries. Trade-off: a bad extension can take the app down. It is therefore behind an entry of our own menu and loaded only when asked for.
@@ -1254,8 +1254,8 @@ The session file gets one more list per pane, beside `views`. Older files load w
 
 | # | Slice | Depends on | Status |
 |---|---|---|---|
-| 1 | Sort by column | — | next |
-| 2 | The order is kept in the session | 1 | |
+| 1 | Sort by column | — | done, see "Slice 1: sort by column" |
+| 2 | The order is kept in the session | 1 | next |
 | 3 | Dragging files in | — | |
 | 4 | Dragging files out, and between panes | 3 | |
 | 5 | A menu on the right click | — | |
@@ -1270,7 +1270,7 @@ Slice 7 can be done at any time, and should come first if the app is used daily 
 - Given a folder with `file10`, `file2` and a folder `b`, when it is listed, then `b` comes first, then `file2`, then `file10`.
 - Given a folder in the details view, when Size is clicked, then files go by size, folders stay above them, and the header says which column and direction; a second click turns the order round.
 - Given files of the same size or date, then they stay in order of name.
-- Given entries are selected, when the order changes, then the same entries are selected, and the keyboard's one is in view.
+- Given entries are selected, when the order changes, then the same entries are selected, and the keyboard's one is in view. Given none was selected by hand, then the new order shows from its start.
 - Given a folder sorted by date, when it changes from outside, F5 is pressed or a file is renamed, then it is listed in that order again, with the selection kept.
 - Given a sorted tab, when another folder is opened in it or its view changes, then the order holds, in the grid and in every column as well.
 - Given search hits are shown, then the headers do nothing and say so to a screen reader; back in the folder the order is as before.
@@ -1324,6 +1324,20 @@ Slice 7 can be done at any time, and should come first if the app is used daily 
 - Given the installed app is running, when `pnpm tauri dev` is started, then it opens a window of its own with a session of its own.
 - Given no network, then it installs all the same.
 - Running the installer on this machine needs the user's yes at the time.
+
+### Slice 1: sort by column (2026-12-17)
+
+A click on Name, Modified or Size in the details view sorts the folder by it; a second click turns the order round. Ctrl+Shift+1, 2 and 3 do the same in every view: the grid and the columns have no headers, and with two panes Tab goes to the other pane. Modified starts with the newest and Size with the largest, as in Explorer. Each tab has its order, and a new tab takes it over.
+
+- **Names are sorted by Windows' sort keys** (`LCMapStringEx`, digits as numbers, case ignored), not by `StrCmpLogicalW`. Both gave the same order for all 124,750 pairs of 500 awkward names. Rust's sort may panic on a comparison that contradicts itself, which would end the release build; keys cannot do that. 100,000 keys take 47 ms.
+- **The page sorts a listing before it keeps it** (`hold`), since the selection goes by row. The core's order is kept beside it, so going back to names asks nothing of the core.
+- **Folders have no size**, so by size they stay in order of name. What is alike stays in order of name both ways.
+- **The selection follows its entries only if it was made by hand.** A folder just opened has its first row selected; followed, a click on Size showed the end of the list instead of the largest files. Only the real app showed this.
+- **Search hits are not sorted**: they are the first 500 of what there is. The headers are disabled meanwhile.
+
+Measured in the real app (debug build, whose page is the production one), 100,000 files, click to the new order on screen: 25 to 110 ms.
+
+Checked in the real app with real clicks and keys: each header twice, the keys in the grid and the columns, a file added from outside and a rename while sorted by date, two panes with orders of their own. Not checked: the order of names beside an Explorer window, only against the function Explorer uses.
 
 ## Deferred
 
