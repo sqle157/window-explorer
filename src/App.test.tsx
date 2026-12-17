@@ -5020,3 +5020,245 @@ test("Quick Look closes when another entry is asked for", async () => {
   await waitFor(() => expect(looking()).toBeNull());
   await waitFor(() => expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["me", "Docs"]));
 });
+
+// Sorting. As the core lists it: folders first, then by name.
+const SORT = "C:\\sort";
+const of = (name: string, modifiedMs: number, size?: number) => ({
+  name,
+  path: `${SORT}\\${name}`,
+  isDir: size === undefined,
+  size: size ?? 0,
+  modifiedMs,
+});
+disk[SORT] = {
+  path: SORT,
+  parent: "C:\\",
+  entries: [of("old", 5), of("sub", 8), of("a.txt", 3, 5), of("b.txt", 1, 9), of("c.txt", 2, 5)],
+};
+disk[`${SORT}\\sub`] = {
+  path: `${SORT}\\sub`,
+  parent: SORT,
+  entries: [of("sub\\x.txt", 1, 1), of("sub\\y.txt", 2, 2)].map((e) => ({ ...e, name: baseName(e.path) })),
+};
+finds.mix = { hits: [of("c.txt", 2, 5), of("b.txt", 1, 9), of("a.txt", 3, 5)], truncated: false };
+
+/// Opens the app on that folder, with the keyboard in its list.
+async function sorting() {
+  session = { split: false, active: 0, panes: [{ tabs: [SORT], views: ["details"], front: 0 }] };
+  const user = start();
+  await screen.findByText("b.txt");
+  act(() => filesList().focus());
+  return user;
+}
+const inRows = () => [...filesList().querySelectorAll("td.name")].map((td) => td.textContent);
+const pickedRows = () => [...filesList().querySelectorAll(".selected .name")].map((name) => name.textContent);
+const header = (name: string) => front().getByRole("button", { name }) as HTMLButtonElement;
+const sortOf = (name: string) => header(name).closest("th")!.getAttribute("aria-sort");
+const sortKey = (digit: number) =>
+  fireEvent.keyDown(filesList(), { key: "!", code: `Digit${digit}`, ctrlKey: true, shiftKey: true });
+
+test("a click on Size sorts by size, the largest first, and a second one turns it round", async () => {
+  const user = await sorting();
+  expect([sortOf("Name"), sortOf("Size")]).toEqual(["ascending", null]);
+
+  await user.click(header("Size"));
+  expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]);
+  expect([sortOf("Name"), sortOf("Size")]).toEqual([null, "descending"]);
+
+  // Files of one size stay in order of name, both ways.
+  await user.click(header("Size"));
+  expect(inRows()).toEqual(["old", "sub", "a.txt", "c.txt", "b.txt"]);
+  expect(sortOf("Size")).toBe("ascending");
+  // Sorted by what is there: the folder is not read again.
+  expect(listings()).toBe(1);
+});
+
+test("a click on Modified sorts by date, the newest first, folders among themselves", async () => {
+  const user = await sorting();
+
+  await user.click(header("Modified"));
+  expect(inRows()).toEqual(["sub", "old", "a.txt", "c.txt", "b.txt"]);
+
+  await user.click(header("Modified"));
+  expect(inRows()).toEqual(["old", "sub", "b.txt", "c.txt", "a.txt"]);
+});
+
+test("a click on Name turns the names round, folders still first, and goes back to them", async () => {
+  const user = await sorting();
+
+  await user.click(header("Name"));
+  expect(inRows()).toEqual(["sub", "old", "c.txt", "b.txt", "a.txt"]);
+
+  await user.click(header("Size"));
+  await user.click(header("Name"));
+  expect(inRows()).toEqual(["old", "sub", "a.txt", "b.txt", "c.txt"]);
+});
+
+test("another order keeps the entries selected, and the list the keyboard", async () => {
+  const user = await sorting();
+  await user.click(screen.getByText("c.txt"));
+  await user.keyboard("{Control>}");
+  await user.click(screen.getByText("a.txt"));
+  await user.keyboard("{/Control}");
+
+  // `b.txt` comes to the row `a.txt` had.
+  await user.click(header("Size"));
+
+  expect(pickedRows()).toEqual(["a.txt", "c.txt"]);
+  expect(document.activeElement).toBe(filesList());
+  await user.keyboard("{Control>}c{/Control}");
+  await waitFor(() => expect(calls).toContainEqual(["copy", [[`${SORT}\\a.txt`, `${SORT}\\c.txt`], false]]));
+  // The keyboard is on the entry it was on.
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${SORT}\\a.txt`]));
+});
+
+test("with nothing selected by hand, another order starts at its first entry", async () => {
+  // Else a click on Size would show where the first name went, not the largest.
+  const user = await sorting();
+  await user.click(header("Modified"));
+  expect(pickedRows()).toEqual(["sub"]);
+
+  // Moved to with the keyboard: that is by hand.
+  await user.keyboard("{ArrowDown}{ArrowDown}");
+  expect(pickedRows()).toEqual(["a.txt"]);
+  await user.click(header("Size"));
+  expect(pickedRows()).toEqual(["a.txt"]);
+
+  // A folder opened is not.
+  await user.dblClick(screen.getByText("sub"));
+  await waitFor(() => expect(inRows()).toEqual(["y.txt", "x.txt"]));
+  await user.click(header("Size"));
+  expect(pickedRows()).toEqual(["x.txt"]);
+});
+
+test("a folder listed again comes in the order chosen, the selection kept", async () => {
+  const user = await sorting();
+  await user.click(header("Modified"));
+  await user.click(screen.getByText("c.txt"));
+
+  outside.push(`${SORT}\\new.txt`);
+  changed[`${SORT}\\new.txt`] = 9;
+  await act(() => emit("folder-changed", SORT));
+  await waitFor(() => expect(inRows()).toEqual(["sub", "old", "new.txt", "a.txt", "c.txt", "b.txt"]));
+  expect(pickedRows()).toEqual(["c.txt"]);
+
+  outside.push(`${SORT}\\mid.txt`);
+  changed[`${SORT}\\mid.txt`] = 2.5;
+  fireEvent.keyDown(window, { key: "F5" });
+  await waitFor(() => expect(inRows()).toEqual(["sub", "old", "new.txt", "a.txt", "mid.txt", "c.txt", "b.txt"]));
+  expect(pickedRows()).toEqual(["c.txt"]);
+});
+
+test("a file renamed in a sorted folder is selected in its place there", async () => {
+  const user = await sorting();
+  await user.click(header("Modified"));
+  await user.click(screen.getByText("b.txt"));
+
+  await user.keyboard("{F2}");
+  await user.clear(field());
+  await user.keyboard("0.txt{Enter}");
+
+  await waitFor(() => expect(inRows()).toEqual(["sub", "old", "a.txt", "c.txt", "0.txt"]));
+  expect(pickedRows()).toEqual(["0.txt"]);
+});
+
+test("the order holds in the next folder, and Up selects the one just left", async () => {
+  const user = await sorting();
+  await user.click(header("Name"));
+
+  await user.dblClick(screen.getByText("sub"));
+  await waitFor(() => expect(inRows()).toEqual(["y.txt", "x.txt"]));
+
+  await user.keyboard("{Backspace}");
+  await waitFor(() => expect(inRows()).toEqual(["sub", "old", "c.txt", "b.txt", "a.txt"]));
+  expect(pickedRows()).toEqual(["sub"]);
+});
+
+test("the grid and the columns are in the order chosen, those beside too", async () => {
+  const user = await sorting();
+  await user.click(header("Name"));
+
+  await gridKey(user);
+  expect(cellNames()).toEqual(["sub", "old", "c.txt", "b.txt", "a.txt"]);
+
+  await columnsKey(user);
+  await waitFor(() => expect(colRows(own()).map(rowName)).toEqual(["sub", "old", "c.txt", "b.txt", "a.txt"]));
+  await user.keyboard("{ArrowRight}");
+  await waitFor(() => expect(shownCols().slice(1)).toEqual([
+    [SORT, ["sub", "old", "c.txt", "b.txt", "a.txt"]],
+    [`${SORT}\\sub`, ["y.txt", "x.txt"]],
+  ]));
+});
+
+test("a new tab takes the order of the one it is opened from, and then has its own", async () => {
+  const user = await sorting();
+  await user.click(header("Size"));
+
+  await user.click(screen.getByRole("button", { name: "New tab" }));
+  await waitFor(() => expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
+  await user.click(header("Name"));
+  expect(inRows()).toEqual(["old", "sub", "a.txt", "b.txt", "c.txt"]);
+
+  await user.click(screen.getAllByRole("tab")[0]);
+  expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]);
+  expect(sortOf("Size")).toBe("descending");
+});
+
+test("search hits are not sorted, and leave the folder's order alone", async () => {
+  const user = await sorting();
+  await user.click(header("Size"));
+
+  await user.type(front().getByLabelText("Search"), "mix");
+  await waitFor(() => expect(filesList().querySelectorAll(".where")).toHaveLength(3));
+  const hits = inRows();
+  expect(hits[0]).toContain("c.txt");
+  expect([header("Name").disabled, header("Modified").disabled, header("Size").disabled]).toEqual([true, true, true]);
+  expect(filesList().querySelector("[aria-sort]")).toBeNull();
+  sortKey(1);
+  expect(inRows()).toEqual(hits);
+
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
+  // Nothing is selected by hand in the folder one comes back to.
+  await user.click(header("Modified"));
+  expect(pickedRows()).toEqual(["sub"]);
+});
+
+test("Enter and Space on a header sort, and open nothing", async () => {
+  const user = await sorting();
+
+  act(() => header("Size").focus());
+  await user.keyboard("{Enter}");
+  expect(sortOf("Size")).toBe("descending");
+
+  act(() => header("Size").focus());
+  await user.keyboard(" ");
+  expect(sortOf("Size")).toBe("ascending");
+  expect(looking()).toBeNull();
+  expect(listings()).toBe(1);
+  expect(address()).toBe(SORT);
+});
+
+test("Ctrl+Shift+1, 2 and 3 sort by name, date and size, in every view", async () => {
+  const user = await sorting();
+
+  sortKey(2);
+  expect(sortOf("Modified")).toBe("descending");
+  sortKey(3);
+  expect(inRows()).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]);
+  sortKey(1);
+  expect(inRows()).toEqual(["old", "sub", "a.txt", "b.txt", "c.txt"]);
+
+  await gridKey(user);
+  // Without a height every row is out of view, and is scrolled to.
+  fourAcross();
+  sortKey(2);
+  expect(cellNames()).toEqual(["sub", "old", "a.txt", "c.txt", "b.txt"]);
+
+  sortKey(3);
+  await columnsKey(user);
+  await waitFor(() => expect(colRows(own()).map(rowName)).toEqual(["old", "sub", "b.txt", "a.txt", "c.txt"]));
+  sortKey(3);
+  expect(colRows(own()).map(rowName)).toEqual(["old", "sub", "a.txt", "c.txt", "b.txt"]);
+});

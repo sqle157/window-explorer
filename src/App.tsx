@@ -26,10 +26,33 @@ const ARCHIVES = /\.(zip|7z|rar|tar|tgz|tar\.gz)$/i;
 /// Whether the entry is gone into rather than opened. An archive in an archive
 /// is not: Windows does not look into it.
 export const enters = (entry: Entry) => entry.isDir || (!entry.packed && ARCHIVES.test(entry.name));
+/// A listing in a tab's order; `named`: its entries as the core sorted them.
+type Held = Listing & { named: Entry[] };
 type Found = { hits: Entry[]; truncated: boolean; folderOnly?: boolean };
 type How = { ctrl?: boolean; shift?: boolean };
 /// How a tab shows its entries.
 type View = "details" | "grid" | "columns";
+/// What a tab's entries are sorted by; `down`: from Z, the newest or the largest.
+type Order = { by: "name" | "modified" | "size"; down: boolean };
+const BY_NAME: Order = { by: "name", down: false };
+// The details view's headers, in the order of their keys, Ctrl+Shift+1 to 3.
+const HEADS = [
+  { by: "name", text: "Name" },
+  { by: "modified", text: "Modified" },
+  { by: "size", text: "Size" },
+] as const;
+
+/// `named`, which the core has sorted by name, in another order. Folders stay
+/// first, and have no size to go by; what is alike stays in order of name.
+function inOrder(named: Entry[], { by, down }: Order): Entry[] {
+  if (by === "name" && !down) return named;
+  const sort = (some: Entry[], by: Order["by"]) =>
+    by === "name"
+      ? down ? [...some].reverse() : some
+      : [...some].sort((a, b) => (by === "size" ? a.size - b.size : a.modifiedMs - b.modifiedMs) * (down ? -1 : 1));
+  const folders = named.filter((entry) => entry.isDir);
+  return [...(by === "size" ? folders : sort(folders, by)), ...sort(named.filter((entry) => !entry.isDir), by)];
+}
 // A column's width in the columns view, in pixels.
 const COLUMN = 220;
 // How long a folder is selected before its contents are listed beside it, in
@@ -451,16 +474,19 @@ function Beside({ entry, onBack }: { entry: Entry; onBack: () => void }) {
 /// the keyboard is never in it.
 function Column({
   folder,
-  entries,
+  entries: named,
+  order,
   marked,
   onPick,
 }: {
   folder: string;
   entries: Entry[];
+  order: Order;
   /// The path of the entry on the way to the tab's folder, if it is below.
   marked: string | null;
   onPick: (entry: Entry) => void;
 }) {
+  const entries = useMemo(() => inOrder(named, order), [named, order]);
   const at = marked === null ? -1 : entries.findIndex((entry) => same(entry.path, marked));
   return (
     <Virtuoso
@@ -553,6 +579,8 @@ function Tab({
   onPath,
   mode,
   onMode,
+  order,
+  onOrder,
   preview,
 }: {
   id: number;
@@ -570,6 +598,9 @@ function Tab({
   /// How it shows its entries; the pane keeps that for each tab.
   mode: View;
   onMode: (mode: View) => void;
+  /// What its entries are sorted by, kept there too.
+  order: Order;
+  onOrder: (order: Order) => void;
   /// Where its selected entry is previewed, if that is this tab's to do.
   preview: HTMLElement | null;
 }) {
@@ -579,7 +610,17 @@ function Tab({
   // As it is now, for a listing asked for after something awaited.
   const showHidden = useRef(hidden.shown);
   showHidden.current = hidden.shown;
-  const [listing, setListing] = useState<Listing | null>(null);
+  const [listing, setListing] = useState<Held | null>(null);
+  // As it is now, for a listing that arrives later.
+  const orderNow = useRef(order);
+  orderNow.current = order;
+  /// What the core listed, in this tab's order. Sorted before it is kept: the
+  /// selection goes by row.
+  const hold = (listed: Listing): Held => ({
+    ...listed,
+    named: listed.entries,
+    entries: inOrder(listed.entries, orderNow.current),
+  });
   const [address, setAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
   // The row the keyboard is on.
@@ -588,11 +629,14 @@ function Tab({
   // rows, and the row a Shift selection starts from.
   const [picked, setPicked] = useState<{ anchor: number; rows: ReadonlySet<number> } | null>(null);
   const rows = picked?.rows ?? new Set([selected]);
+  // The first row is selected because the folder was opened, not by hand.
+  const untouched = useRef(true);
   /// Selects one row alone. Used wherever other rows replace the ones shown:
   /// row numbers from before would name other entries.
   function setSelected(row: number | ((row: number) => number)) {
     setCursor(row);
     setPicked(null);
+    untouched.current = false;
   }
   const [back, setBack] = useState<string[]>([]);
   const [query, setQuery] = useState("");
@@ -689,7 +733,7 @@ function Tab({
     const request = ++latest.current;
     const shown = showHidden.current;
     try {
-      const next = await invoke<Listing>("list_dir", { path, hidden: shown });
+      const next = hold(await invoke<Listing>("list_dir", { path, hidden: shown }));
       // A slower, older request must not overwrite a newer folder.
       if (request !== latest.current) return false;
       if (remember && listing) setBack((b) => [...b, listing.path]);
@@ -700,6 +744,7 @@ function Tab({
       view.current = { listing: next, selected: row, picked: null };
       setAddress(next.path);
       setSelected(row);
+      untouched.current = at === undefined;
       landing.current = at === undefined ? null : row;
       setError(null);
       // Not a search being cleared: the row selected above is kept.
@@ -746,7 +791,10 @@ function Tab({
       setBusy(false);
       // Back from results to the folder's own rows. A folder just opened has
       // its row selected already, and not always the first.
-      if (before.trim()) setSelected(0);
+      if (before.trim()) {
+        setSelected(0);
+        untouched.current = true;
+      }
       setError(null);
       // An empty search answers at once and makes the core drop the walk
       // still running for the one before it.
@@ -885,6 +933,44 @@ function Tab({
     working.current = false;
   }
 
+  /// Moves the selection of `was` to the rows its entries have in `next`, the
+  /// same folder listed again or in another order. The keyboard's new row.
+  function follow(was: typeof view.current, next: Held) {
+    // One pass, not one per selected row: Ctrl+A in a large folder selects them all.
+    const at = new Map(next.entries.map((entry, row) => [entry.path, row]));
+    const rowOf = (row: number) => at.get(was.listing?.entries[row]?.path ?? "") ?? -1;
+    // An entry that is gone leaves the keyboard on the row it had.
+    const cursor = rowOf(was.selected);
+    const kept = cursor >= 0 ? cursor : Math.max(0, Math.min(was.selected, next.entries.length - 1));
+    setCursor(kept);
+    let chosen = was.picked;
+    if (was.picked) {
+      const rows = new Set([...was.picked.rows].map(rowOf).filter((row) => row >= 0));
+      const anchor = rowOf(was.picked.anchor);
+      // All of them gone: back to the keyboard's row alone.
+      chosen = rows.size === 0 && was.picked.rows.size > 0 ? null : { anchor: anchor >= 0 ? anchor : kept, rows };
+      setPicked(chosen);
+    }
+    view.current = { listing: next, selected: kept, picked: chosen };
+    return kept;
+  }
+
+  /// Sorts by `by`, or turns that order round if it is the one already.
+  function sortBy(by: Order["by"]) {
+    // Hits are only the first of all there are: sorted, they would look like all.
+    if (results) return;
+    const was = orderNow.current;
+    orderNow.current = { by, down: was.by === by ? !was.down : by !== "name" };
+    onOrder(orderNow.current);
+    const now = view.current;
+    if (!now.listing) return;
+    const next = hold({ ...now.listing, entries: now.listing.named });
+    setListing(next);
+    // Followed only if it is someone's choice: a click on Size is to show the
+    // largest, not where the first name went.
+    landing.current = follow(untouched.current ? { listing: next, selected: 0, picked: null } : now, next);
+  }
+
   /// Lists the open folder again, for something that began when `latest` was
   /// `before`, and selects the row for `path` if one is given. Otherwise the
   /// selection follows its entries to their new rows. Never throws; true if
@@ -895,7 +981,7 @@ function Tab({
     if (before !== latest.current || !open) return false;
     const reading = ++asked.current;
     try {
-      const next = await invoke<Listing>("list_dir", { path: open.path, hidden: showHidden.current });
+      const next = hold(await invoke<Listing>("list_dir", { path: open.path, hidden: showHidden.current }));
       const now = view.current;
       // Only over the folder it is a fresh copy of. `latest` is left alone, so
       // a folder still loading from before arrives as asked.
@@ -912,31 +998,14 @@ function Tab({
       }
       // Results keep their rows; the folder under them is only kept current.
       if (showing.current) return true;
-      // One pass, not one per selected row: Ctrl+A in a large folder selects them all.
-      const at = new Map(entries.map((entry, row) => [entry.path, row]));
-      const wanted = path === undefined ? undefined : at.get(path);
-      if (wanted !== undefined) {
+      const wanted = path === undefined ? -1 : entries.findIndex((entry) => entry.path === path);
+      if (wanted >= 0) {
         setSelected(wanted);
         view.current = { ...view.current, selected: wanted, picked: null };
         reveal(wanted);
         return true;
       }
-      if (late) return true;
-      const old = now.listing.entries;
-      const rowOf = (row: number) => at.get(old[row]?.path ?? "") ?? -1;
-      // An entry that is gone leaves the keyboard on the row it had.
-      const cursor = rowOf(now.selected);
-      const kept = cursor >= 0 ? cursor : Math.max(0, Math.min(now.selected, entries.length - 1));
-      setCursor(kept);
-      let chosen = now.picked;
-      if (now.picked) {
-        const rows = new Set([...now.picked.rows].map(rowOf).filter((row) => row >= 0));
-        const anchor = rowOf(now.picked.anchor);
-        // All of them gone: back to the keyboard's row alone.
-        chosen = rows.size === 0 && now.picked.rows.size > 0 ? null : { anchor: anchor >= 0 ? anchor : kept, rows };
-        setPicked(chosen);
-      }
-      view.current = { listing: next, selected: kept, picked: chosen };
+      if (!late) follow(now, next);
       return true;
     } catch (e) {
       if (before !== latest.current) return false;
@@ -1169,6 +1238,7 @@ function Tab({
   function select(index: number, how: How = {}) {
     const row = Math.max(0, Math.min(entries.length - 1, index));
     const anchor = picked?.anchor ?? selected;
+    untouched.current = false;
     if (how.shift) {
       const [from, to] = [Math.min(anchor, row), Math.max(anchor, row)];
       setCursor(row);
@@ -1220,8 +1290,12 @@ function Tab({
     } else if (e.key === "ArrowLeft" && columnsOn) {
       if (listing?.parent) go(listing.parent, true, false, listing.path);
     }
-    else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a")
+    // By the key's place, as the keys for the views.
+    else if (e.ctrlKey && e.shiftKey && !e.altKey && /^Digit[123]$/.test(e.code)) sortBy(HEADS[Number(e.code.slice(-1)) - 1].by);
+    else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "a") {
       setPicked({ anchor: picked?.anchor ?? selected, rows: new Set(entries.keys()) });
+      untouched.current = false;
+    }
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "c") copy(false);
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "x") copy(true);
     else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === "v") paste();
@@ -1391,10 +1465,11 @@ function Tab({
             return (
               listed && (
                 <Column
-                  // Made afresh when the way down changes, to start at the marked entry.
-                  key={`${path}|${marked}`}
+                  // Made afresh when the way down or the order changes, to start at the marked entry.
+                  key={`${path}|${marked}|${order.by}|${order.down}`}
                   folder={path}
                   entries={listed}
+                  order={order}
                   marked={marked}
                   onPick={(entry) => go(path, true, false, entry.path)}
                 />
@@ -1430,6 +1505,7 @@ function Tab({
               key={next}
               folder={next}
               entries={beside.get(next)!}
+              order={order}
               marked={null}
               onPick={(entry) => go(next, true, false, entry.path)}
             />
@@ -1449,9 +1525,28 @@ function Tab({
         components={components}
         fixedHeaderContent={() => (
           <tr>
-            <th>Name</th>
-            <th>Modified</th>
-            <th className="size">Size</th>
+            {HEADS.map(({ by, text }, at) => (
+              <th
+                key={by}
+                className={by === "size" ? "size" : undefined}
+                aria-sort={results || order.by !== by ? undefined : order.down ? "descending" : "ascending"}
+              >
+                <button
+                  type="button"
+                  disabled={results !== null}
+                  title={`Sort by ${by === "modified" ? "date" : by} (Ctrl+Shift+${at + 1})`}
+                  onClick={() => {
+                    sortBy(by);
+                    scroller.current?.focus();
+                  }}
+                  // Meant for the header: the list around it would open the
+                  // selected entry, or turn to the other pane.
+                  onKeyDown={(e) => ["Enter", " ", "Tab"].includes(e.key) && e.stopPropagation()}
+                >
+                  {text}
+                </button>
+              </th>
+            ))}
           </tr>
         )}
         itemContent={(_, entry) => (
@@ -1501,7 +1596,7 @@ function Tab({
   );
 }
 
-type Open = { id: number; start: string | null; at?: string; path: string | null; view: View };
+type Open = { id: number; start: string | null; at?: string; path: string | null; view: View; order: Order };
 /// A pane as the session keeps it: each tab's folder and, in the same order,
 /// its view; and the tab in front.
 type Kept = { tabs: (string | null)[]; views: View[]; front: number };
@@ -1561,13 +1656,13 @@ function Pane({
 }) {
   const [tabs, setTabs] = useState<Open[]>(() =>
     (first?.tabs ?? [start]).map(
-      (start, at): Open => ({ id: ids.current++, start, path: null, view: first?.views[at] ?? "details" }),
+      (start, at): Open => ({ id: ids.current++, start, path: null, view: first?.views[at] ?? "details", order: BY_NAME }),
     ),
   );
   const [front, setFront] = useState(() => tabs[first?.front ?? 0].id);
   const panels = useRef<HTMLDivElement>(null);
 
-  /// A new tab at the end, in the view of the tab in front: on that one's
+  /// A new tab at the end, in the view and order of the tab in front: on that one's
   /// folder, or on `folder` with the entry `at` selected.
   function add(folder?: string, at?: string) {
     const id = ids.current++;
@@ -1575,7 +1670,7 @@ function Pane({
     // reported its folder.
     setTabs((all) => {
       const from = all.find((tab) => tab.id === front);
-      return [...all, { id, start: folder ?? from?.path ?? null, at, path: null, view: from?.view ?? "details" }];
+      return [...all, { id, start: folder ?? from?.path ?? null, at, path: null, view: from?.view ?? "details", order: from?.order ?? BY_NAME }];
     });
     setFront(id);
   }
@@ -1593,7 +1688,7 @@ function Pane({
     if (rest.length === 0) {
       if (onEmpty) return onEmpty();
       const fresh = ids.current++;
-      setTabs([{ id: fresh, start: null, path: null, view: "details" }]);
+      setTabs([{ id: fresh, start: null, path: null, view: "details", order: BY_NAME }]);
       setFront(fresh);
       return;
     }
@@ -1719,6 +1814,8 @@ function Pane({
             onPath={(path) => setTabs((all) => all.map((one) => (one.id === tab.id ? { ...one, path } : one)))}
             mode={tab.view}
             onMode={(view) => show(tab.id, view)}
+            order={tab.order}
+            onOrder={(order) => setTabs((all) => all.map((one) => (one.id === tab.id ? { ...one, order } : one)))}
             preview={tab.id === front ? preview : null}
           />
         ))}

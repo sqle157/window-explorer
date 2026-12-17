@@ -160,10 +160,42 @@ main {
 .files th {
   text-align: left;
   font-weight: 400;
-  padding: 4px 10px;
+  padding: 0;
   background: Canvas;
   border-bottom: 1px solid var(--line);
   color: GrayText;
+}
+
+.files th button {
+  width: 100%;
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
+
+.files th button:enabled:hover {
+  background: var(--hover);
+}
+
+.files th button:focus-visible {
+  outline: 2px solid Highlight;
+  outline-offset: -2px;
+}
+
+.files th[aria-sort] {
+  color: CanvasText;
+}
+
+/* Not read out: `aria-sort` says it. */
+.files th[aria-sort="ascending"] button::after {
+  content: " \25B2" / "";
+}
+
+.files th[aria-sort="descending"] button::after {
+  content: " \25BC" / "";
 }
 
 .files td {
