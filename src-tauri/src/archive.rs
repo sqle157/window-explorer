@@ -11,14 +11,14 @@ use windows::Win32::Foundation::{E_FAIL, ERROR_CANCELLED, HWND};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CoUninitialize, IDataObject,
 };
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION,
+    BHID_DataObject, BHID_EnumItems, COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_NOCONFIRMATION,
     FOF_NOERRORUI, FOF_SILENT, FileOperation, IEnumShellItems, IFileOperation, IShellItem,
     IShellItem2, SHCreateItemFromParsingName, SHCreateItemFromRelativeName,
-    SIGDN_PARENTRELATIVEPARSING,
+    SHCreateShellItemArrayFromIDLists, SHGetIDListFromObject, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{HSTRING, Interface};
 
@@ -98,6 +98,27 @@ pub(crate) fn items<'a>(
         }
     }
     Ok(items)
+}
+
+/// `paths` as other programs take them, by the clipboard or a drag. For a
+/// thread with COM.
+pub(crate) fn data(paths: &[std::path::PathBuf]) -> windows::core::Result<IDataObject> {
+    let mut ids = Vec::new();
+    // SAFETY: plain COM calls; every pointer passed outlives its call, and
+    // each id list is freed once.
+    unsafe {
+        let parsed = items(paths.iter().map(|path| path.as_path()))?
+            .iter()
+            .try_for_each(|item| {
+                ids.push(SHGetIDListFromObject(item)? as *const _);
+                Ok(())
+            });
+        let made = parsed.and_then(|()| SHCreateShellItemArrayFromIDLists(&ids));
+        for id in ids {
+            CoTaskMemFree(Some(id as *const _));
+        }
+        made?.BindToHandler(None, &BHID_DataObject)
+    }
 }
 
 /// Copies `file`, in an archive, into the folder `to`. With a `limit` on the

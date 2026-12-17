@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod clipboard;
 pub mod content;
+pub mod drag;
 pub mod drop;
 pub mod fileops;
 pub mod finder;
@@ -289,6 +290,20 @@ async fn paste(
     .map_err(|e| e.to_string())?
 }
 
+/// Drags files and folders out of the window, until they are dropped
+/// somewhere or the drag is called off. For a mouse button that is down.
+#[tauri::command]
+async fn drag_out(window: tauri::WebviewWindow, paths: Vec<String>) -> Result<(), String> {
+    if !drag::begun() {
+        return Ok(());
+    }
+    let targets = fileops::sources(&paths, false)?;
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || drag::out(owner, targets))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Copies the named files and folders into the folder `dest`, or moves them
 /// if `moving`, leaving the clipboard alone. `dest` must be a folder
 /// `list_dir` answered for recently. `false`: nothing to do, or the user
@@ -574,7 +589,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, drag_target, drop_here, find, hide_box, list_dir, new_folder, open_path, paste, read_text,
+            copy, delete, drag_out, drag_target, drop_here, find, hide_box, list_dir, new_folder, open_path, paste, read_text,
             rename, search, send, session_load, session_save, show_in_app, unpack, unwatch, watch
         ])
         .build(context)

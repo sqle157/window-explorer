@@ -7,9 +7,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use windows::Win32::Foundation::{E_OUTOFMEMORY, GlobalFree, HANDLE, HGLOBAL, HWND};
-use windows::Win32::System::Com::{
-    CoTaskMemFree, DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL,
-};
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
@@ -18,9 +16,6 @@ use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::ReleaseStgMedium;
-use windows::Win32::UI::Shell::{
-    BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHGetIDListFromObject,
-};
 use windows::core::w;
 
 /// The header of a `CF_HDROP` block (`DROPFILES`): where the names start,
@@ -87,22 +82,11 @@ fn items(paths: &[PathBuf]) -> Result<Vec<u8>, String> {
     let all = paths.to_vec();
     let first = paths.first().ok_or("Nothing to copy")?;
     archive::on_shell(first, move |_| {
-        let mut ids = Vec::new();
-        // SAFETY: plain COM calls on objects created and kept on this thread;
-        // every pointer passed outlives its call. Each id list is freed once,
-        // and the block is read while locked, for no more than its own size.
+        let data = archive::data(&all)?;
+        // SAFETY: plain COM calls on an object created and kept on this
+        // thread; every pointer passed outlives its call. The block is read
+        // while locked, for no more than its own size.
         unsafe {
-            let parsed = archive::items(all.iter().map(PathBuf::as_path))?
-                .iter()
-                .try_for_each(|item| {
-                    ids.push(SHGetIDListFromObject(item)? as *const _);
-                    Ok(())
-                });
-            let made = parsed.and_then(|()| SHCreateShellItemArrayFromIDLists(&ids));
-            for id in ids {
-                CoTaskMemFree(Some(id as *const _));
-            }
-            let data: IDataObject = made?.BindToHandler(None, &BHID_DataObject)?;
             let mut medium = data.GetData(&FORMATETC {
                 cfFormat: items_format() as u16,
                 ptd: std::ptr::null_mut(),
@@ -267,7 +251,7 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::POINTL;
-    use windows::Win32::System::Com::{STGMEDIUM, STGMEDIUM_0};
+    use windows::Win32::System::Com::{IDataObject, STGMEDIUM, STGMEDIUM_0};
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, IDropTarget, OleInitialize};
     use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON};
     use windows::Win32::UI::Shell::{

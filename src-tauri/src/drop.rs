@@ -291,7 +291,7 @@ impl IDropTarget_Impl for Target_Impl {
 
 /// The paths of the files in `data`. Things that are not files have names
 /// here too, which `fileops` refuses.
-fn paths(data: &IDataObject) -> windows::core::Result<Vec<String>> {
+pub(crate) fn paths(data: &IDataObject) -> windows::core::Result<Vec<String>> {
     // SAFETY: plain COM calls; each name is freed once, after it was copied.
     unsafe {
         let items: IShellItemArray = SHCreateShellItemArrayFromDataObject(data)?;

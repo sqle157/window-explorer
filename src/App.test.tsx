@@ -90,6 +90,9 @@ let unwatched: number[];
 let sent: [string[], string, boolean][];
 // Set to make `send` fail with this text.
 let sendFails: string | null;
+// The paths of each `drag_out`, and a text to make it fail with.
+let draggedOut: string[][];
+let dragFails: string | null;
 // Each folder `drag_target` was told, null for none, and why it refuses one.
 let aimed: (string | null)[];
 let refuses: Record<string, string>;
@@ -157,6 +160,8 @@ beforeEach(() => {
   unwatched = [];
   sent = [];
   sendFails = null;
+  draggedOut = [];
+  dragFails = null;
   aimed = [];
   refuses = {};
   drops = [];
@@ -198,6 +203,12 @@ beforeEach(() => {
       if (sendFails) throw sendFails;
       if (moving) gone.push(...paths);
       return true;
+    }
+    if (cmd === "drag_out") {
+      draggedOut.push((args as { paths: string[] }).paths);
+      await slow.drag;
+      if (dragFails) throw dragFails;
+      return;
     }
     if (cmd === "drag_target") {
       const dest = (args as { dest: string | null }).dest;
@@ -5616,4 +5627,126 @@ test("a drag that leaves takes its mark with it, and the next one starts afresh"
   // The core has forgotten the folder: it is told again.
   await dragOver(row);
   await waitFor(() => expect(aimed).toEqual([`${HOME}\\Docs`, `${HOME}\\Docs`]));
+});
+
+// Dragging files out: pressed on an element, and moved `by` pixels.
+const dragFrom = (element: Element, by = 10, button = 0) => {
+  fireEvent.mouseDown(element, { button, buttons: button === 0 ? 1 : 2, clientX: 50, clientY: 50 });
+  fireEvent.mouseMove(element, { buttons: button === 0 ? 1 : 2, clientX: 50 + by, clientY: 50 });
+};
+const inSort = (...names: string[]) => names.map((name) => `${SORT}\\${name}`);
+
+for (const view of ["details", "grid", "columns"]) {
+  test(`dragging a selected entry takes all that are selected, in ${view}`, async () => {
+    if (view === "grid") fourAcross();
+    session = onePane([SORT], 0, [view]);
+    const user = start();
+    await user.click(await screen.findByText("a.txt"));
+    await user.keyboard("{Control>}");
+    await user.click(screen.getByText("c.txt"));
+    await user.keyboard("{/Control}");
+
+    dragFrom(screen.getByText("a.txt"));
+
+    await waitFor(() => expect(draggedOut).toEqual([inSort("a.txt", "c.txt")]));
+  });
+
+  test(`dragging an entry that is not selected selects it alone and takes it, in ${view}`, async () => {
+    if (view === "grid") fourAcross();
+    session = onePane([SORT], 0, [view]);
+    const user = start();
+    await user.click(await screen.findByText("a.txt"));
+
+    dragFrom(screen.getByText("b.txt"));
+
+    await waitFor(() => expect(draggedOut).toEqual([inSort("b.txt")]));
+    const selected = [...document.querySelectorAll(".selected .name, .selected.name")].map((one) => one.textContent);
+    expect(selected).toEqual(["b.txt"]);
+  });
+}
+
+test("a press that hardly moves is a click, and a double click still opens", async () => {
+  const user = await sorting();
+
+  dragFrom(screen.getByText("b.txt"), 4);
+  fireEvent.mouseUp(screen.getByText("b.txt"));
+  // Let go: moving on is no drag.
+  fireEvent.mouseMove(screen.getByText("b.txt"), { buttons: 1, clientX: 90, clientY: 50 });
+  await user.click(screen.getByText("b.txt"));
+  expect(pickedRows()).toEqual(["b.txt"]);
+  await user.dblClick(screen.getByText("b.txt"));
+
+  await waitFor(() => expect(calls).toContainEqual(["open_path", `${SORT}\\b.txt`]));
+  expect(draggedOut).toEqual([]);
+});
+
+test("no drag starts with another button, or with one let go outside the window", async () => {
+  await sorting();
+  const row = screen.getByText("b.txt");
+
+  dragFrom(row, 10, 2);
+  fireEvent.mouseDown(row, { button: 0, buttons: 1, clientX: 50, clientY: 50 });
+  fireEvent.mouseMove(row, { buttons: 0, clientX: 90, clientY: 50 });
+  fireEvent.mouseMove(row, { buttons: 1, clientX: 95, clientY: 50 });
+
+  await new Promise((r) => setTimeout(r, 20));
+  expect(draggedOut).toEqual([]);
+});
+
+test("a press in the field of a name being typed starts no drag", async () => {
+  const user = await sorting();
+  await user.click(screen.getByText("b.txt"));
+  await user.keyboard("{F2}");
+
+  dragFrom(await screen.findByLabelText("New name"));
+
+  await new Promise((r) => setTimeout(r, 20));
+  expect(draggedOut).toEqual([]);
+});
+
+test("while files are dragged the keys are the drag's, and then the list's again", async () => {
+  let done = () => {};
+  slow.drag = new Promise((resolve) => (done = resolve));
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByRole("searchbox"), "tri");
+  dragFrom(await screen.findByText("tri-b.txt"));
+  await waitFor(() => expect(draggedOut).toHaveLength(1));
+
+  // Escape calls the drag off, not the search.
+  await user.keyboard("{Escape}{Delete}");
+  expect(screen.getByText("tri-a.txt")).toBeTruthy();
+  expect(calls.filter(([cmd]) => cmd === "delete")).toEqual([]);
+  dragFrom(screen.getByText("tri-a.txt"));
+  expect(draggedOut).toEqual([[`${HOME}\\tri-b.txt`]]);
+
+  done();
+  await waitFor(() => expect(document.activeElement).toBe(filesList()));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByText("tri-a.txt")).toBeNull());
+});
+
+test("a drag that cannot start says why", async () => {
+  dragFails = "Not a file or folder that can be copied";
+  await sorting();
+
+  dragFrom(screen.getByText("b.txt"));
+
+  expect((await screen.findByRole("alert")).textContent).toBe(dragFails);
+});
+
+test("while files are dragged no other drag starts, from the other pane either", async () => {
+  let done = () => {};
+  slow.drag = new Promise((resolve) => (done = resolve));
+  session = { version: 1, split: true, active: 0, hidden: false, preview: false, panes: [SORT, HOME].map((folder) => onePane([folder], 0, ["details"]).panes[0]) } as never;
+  start();
+  dragFrom(await screen.findByText("b.txt"));
+  await waitFor(() => expect(draggedOut).toHaveLength(1));
+
+  dragFrom(await screen.findByText("Docs"));
+
+  await new Promise((r) => setTimeout(r, 20));
+  expect(draggedOut).toHaveLength(1);
+  done();
+  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Files"));
 });

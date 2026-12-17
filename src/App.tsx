@@ -55,6 +55,10 @@ function inOrder(named: Entry[], { by, down }: Order): Entry[] {
 }
 // A column's width in the columns view, in pixels.
 const COLUMN = 220;
+// Files are being dragged out, of whichever tab: there is one mouse.
+const dragging = { current: false };
+// How far the mouse may move in a click, in pixels: further is a drag.
+const SLACK = 4;
 // How long a folder is selected before its contents are listed beside it, in
 // ms: holding Down then lists only the folder stopped on.
 const NEXT_PAUSE = 150;
@@ -570,6 +574,7 @@ type RowContext = {
   rows: ReadonlySet<number>;
   select: (index: number, how?: How) => void;
   open: (entry: Entry) => void;
+  grab: (entry: Entry, e: React.MouseEvent) => void;
   searching: boolean;
   empty: boolean;
 };
@@ -592,6 +597,7 @@ const components: TableComponents<Entry, RowContext> = {
       data-drop={item.isDir && !context.searching ? item.path : undefined}
       onClick={(e) => context.select(props["data-index"], { ctrl: e.ctrlKey, shift: e.shiftKey })}
       onDoubleClick={() => context.open(item)}
+      onMouseDown={(e) => context.grab(item, e)}
     />
   ),
   EmptyPlaceholder: ({ context }) => (
@@ -1348,6 +1354,47 @@ function Tab({
     reveal(row);
   }
 
+  /// The mouse is pressed on `entry`: moved on from there, it drags.
+  function grab(entry: Entry, pressed: React.MouseEvent) {
+    // In a name being typed it selects text.
+    if (pressed.target instanceof HTMLInputElement) return;
+    const { clientX, clientY } = pressed;
+    const letGo = () => {
+      window.removeEventListener("mousemove", moved);
+      window.removeEventListener("mouseup", letGo);
+    };
+    const moved = (e: MouseEvent) => {
+      // Let go where the page did not hear of it.
+      if (!(e.buttons & 1)) return letGo();
+      if (Math.hypot(e.clientX - clientX, e.clientY - clientY) <= SLACK) return;
+      letGo();
+      void dragOut.current(entry.path);
+    };
+    window.addEventListener("mousemove", moved);
+    window.addEventListener("mouseup", letGo);
+  }
+
+  /// Drags the entry out of the window, with all that is selected if it is
+  /// too. Windows does the rest, until the files are dropped.
+  async function drag(path: string) {
+    const row = entries.findIndex((entry) => entry.path === path);
+    if (row < 0 || dragging.current) return;
+    const taken = rows.has(row) ? entries.filter((_, at) => rows.has(at)).map((entry) => entry.path) : [path];
+    if (!rows.has(row)) select(row);
+    dragging.current = true;
+    try {
+      await invoke("drag_out", { paths: taken });
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+    dragging.current = false;
+    scroller.current?.focus();
+  }
+  // As last drawn: the list may have changed since the mouse was pressed.
+  const dragOut = useRef(drag);
+  dragOut.current = drag;
+
   /// Moves the keyboard `by` rows of the list: one cell along, or a row of
   /// the grid up or down. Where there is nothing that way it stays; under a
   /// last row that is short, it goes to the last cell.
@@ -1410,7 +1457,7 @@ function Tab({
     e.preventDefault();
   }
 
-  const context: RowContext = { rows, select, open, searching: results !== null, empty: entries.length === 0 };
+  const context: RowContext = { rows, select, open, grab, searching: results !== null, empty: entries.length === 0 };
   /// The entry's name, or the field it is being renamed in.
   const label = (entry: Entry) =>
     renaming?.path === entry.path ? (
@@ -1447,7 +1494,15 @@ function Tab({
   }
 
   return (
-    <section ref={panel} role="tabpanel" hidden={!active} data-drop={results ? "" : listing?.path} onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
+    <section
+      ref={panel}
+      role="tabpanel"
+      hidden={!active}
+      data-drop={results ? "" : listing?.path}
+      // While files are dragged the keys are meant for that.
+      onKeyDownCapture={(e) => dragging.current && e.stopPropagation()}
+      onKeyDown={(e) => e.key === "Escape" && clearSearch()}
+    >
       <div className="bar">
         <form
           onSubmit={(e) => {
@@ -1532,6 +1587,7 @@ function Tab({
               data-drop={entry.isDir && !results ? entry.path : undefined}
               onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
               onDoubleClick={() => open(entry)}
+              onMouseDown={(e) => grab(entry, e)}
             >
               <Picture key={entry.path} entry={entry} />
               <span className={entry.isDir ? "name dir" : "name"}>{label(entry)}</span>
@@ -1589,6 +1645,7 @@ function Tab({
                 data-drop={entry.isDir && !results ? entry.path : undefined}
                 onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
                 onDoubleClick={() => open(entry)}
+                onMouseDown={(e) => grab(entry, e)}
               >
                 {icon(entry, 16)}
                 <span className={entry.isDir ? "name dir" : "name"}>{label(entry)}</span>
