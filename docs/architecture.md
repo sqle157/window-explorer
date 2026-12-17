@@ -1256,8 +1256,8 @@ The session file gets one more list per pane, beside `views`. Older files load w
 |---|---|---|---|
 | 1 | Sort by column | — | done, see "Slice 1: sort by column" |
 | 2 | The order is kept in the session | 1 | done, see "Slice 2: the order is kept in the session" |
-| 3 | Dragging files in | — | next |
-| 4 | Dragging files out, and between panes | 3 | |
+| 3 | Dragging files in | — | done, see "Slice 3: dragging files in" |
+| 4 | Dragging files out, and between panes | 3 | next |
 | 5 | A menu on the right click | — | |
 | 6 | Windows' own menu | 5 | |
 | 7 | Installed under `Program Files` | — | |
@@ -1286,7 +1286,7 @@ Slice 7 can be done at any time, and should come first if the app is used daily 
 - Given files dragged from Explorer onto a pane, when they are dropped, then they are in its folder, moved or copied as assumed above, with Windows' own progress and questions.
 - Given the drag is over a folder's row, then that row is marked, and the drop goes into it.
 - Given the window is split, then the drop goes into the pane under the mouse, not the active one.
-- Given a drop on an archive, on search hits or on a folder that is gone, then nothing is copied and the app says why.
+- Given a drag over an archive, search hits or a folder that is gone, then the cursor says "not here" and the pane says why. (Changed in the slice: where the cursor says so, Windows delivers no drop to answer.)
 - Given a folder dropped into itself or where it already is, then nothing changes.
 - Given a target whose parent is not open here, then the core refuses it.
 - Given the drag leaves the window or Escape is pressed, then no mark is left and nothing happened.
@@ -1297,7 +1297,7 @@ Slice 7 can be done at any time, and should come first if the app is used daily 
 - Given an entry that is not selected is dragged, then it alone is selected and dragged.
 - Given a press that moves only a few pixels, then it is a click, and a double click still opens.
 - Given entries in an archive, then they can be dragged out and are copied, never moved.
-- Given Escape or a drop where nothing takes it, then nothing changed, and the list has the keyboard.
+- Given Escape or a drop where nothing takes it, then nothing changed, and the list has the keyboard. (The try in slice 3: Escape was not heard, and the files were moved.)
 - Given a name being typed or a drag in the preview, then no file drag starts.
 
 **5. A menu on the right click** — Tauri's native menu, weighed in the slice against one drawn by the page.
@@ -1347,6 +1347,30 @@ A sorted tab is sorted the same way after a restart. Changing a tab's order save
 - **An older build drops the list** when it next saves. Going back to one and forward again loses the orders, nothing else.
 
 Checked in the running app: a file written without `orders` opened by name and was left as it was until a header was clicked; two tabs sorted by size and by date, oldest first, came back so after the app was ended and started again; an unknown order opened by name, with the other tab in its own.
+
+### Slice 3: dragging files in (2026-12-17)
+
+Files dragged from another program are dropped into the folder under the mouse: a folder's row, cell or column, else the open folder of that pane.
+
+Tried first, in a throwaway app (release build, real mouse input, real Explorer windows):
+
+| Question | Answer |
+|---|---|
+| Does a drag out, started by the core, work and leave the window alive? | Yes. No frame over 12 ms. Commands waited up to 1.1 s with the drag on the main thread, 27 ms on a thread of its own with its input attached (one run of that). |
+| Does Escape end it? | **No**: the files were moved all the same. Slice 4 has to look at the key itself. |
+| What does Explorer do with its file after a drop? | Nothing, whether it is answered copy, move, nothing, or not at all. The app does the moving. |
+| Is Tauri's drop handler good enough? | No. It shows "copy" always, does not pass on the keys, and leaves the answer to a drop as Windows handed it in: copied, moved and linked. A program that believes "moved" may delete its originals. |
+
+- **A drop target of our own** (`drop.rs`), registered on WebView2's windows each time a page has loaded; Tauri's is switched off. The search box has one too, and refuses everything.
+- **The page names only the folder.** The core sends it the position, the page finds the element (`data-drop`) and names its folder (`drag_target`); on a drop it only passes on the drop's number (`drop_here`). The files, the keys held and the folder the cursor showed stay in the core, which uses them once, and not for another drop.
+- **A target is a folder that is open here, or directly in one** (`drop::target`), checked during the drag and again on the drop.
+- **The other program is never told "moved"**, only "copied" or nothing.
+- **Not into itself:** a folder over itself or a folder below it is "not here". A file moved to where it is stays as it is; with Ctrl it is copied beside itself, as in Explorer. Alt and Ctrl+Shift, which make a shortcut there, do nothing here.
+- **The files are fetched after the drop was answered**, so that a long copy holds up neither program. Files that exist only while the drag lasts may be gone by then: Windows says so, and nothing is lost. See the `shortcut:` in `drop.rs`.
+
+Left out: the files' ghost picture over our window, the menu of a drag with the right button, shortcuts, opening a folder by resting on it, scrolling at the edge, dropping on a tab.
+
+Checked in the running app with real drags from Explorer: into the folder, onto a row, with Ctrl and Shift, a folder, with Alt, into the other pane on another drive, ended by Escape, over the search box, over an archive and over hits. Not checked: programs other than Explorer, a network share, a screen scaled to other than 100%.
 
 ## Deferred
 
