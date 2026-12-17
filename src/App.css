@@ -118,6 +118,27 @@ main {
   max-width: 220px;
 }
 
+/* Where files being dragged would go. */
+[data-dropping] {
+  outline: 2px solid Highlight;
+  outline-offset: -2px;
+}
+
+/* Why they cannot go there. */
+section[data-why],
+section[data-why] [data-dropping] {
+  outline: none;
+}
+
+section[data-why]::after {
+  content: attr(data-why);
+  overflow-wrap: anywhere;
+  position: absolute;
+  inset: auto 0 0;
+  padding: 6px 10px;
+  background: color-mix(in srgb, red 25%, Canvas);
+}
+
 .notice {
   margin: 0;
   padding: 4px 10px;

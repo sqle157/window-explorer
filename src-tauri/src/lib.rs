@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod clipboard;
 pub mod content;
+pub mod drop;
 pub mod fileops;
 pub mod finder;
 pub mod icons;
@@ -311,6 +312,44 @@ async fn send(
         .map_err(|e| e.to_string())?
 }
 
+/// The page says which folder the drag over it is above, if any. An error
+/// says why files cannot go there.
+#[tauri::command]
+async fn drag_target(app: tauri::AppHandle, dest: Option<String>) -> Result<(), String> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (listed, watching) = (app.state::<Listed>(), app.state::<Watching>());
+        app.state::<drop::Drags>().aim(dest, |folder| open_here(&listed, &watching, folder))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Copies or moves the files of drop `number` into the folder they were
+/// dropped on. Neither is ever said by the caller. `false`: nothing to do, or
+/// the user cancelled, possibly partway.
+#[tauri::command]
+async fn drop_here(
+    window: tauri::WebviewWindow,
+    drags: tauri::State<'_, drop::Drags>,
+    number: u32,
+) -> Result<bool, String> {
+    use tauri::Manager;
+    let Some((dest, dropped)) = drags.take(number) else {
+        return Err("These files were not dropped in time: drop them again.".into());
+    };
+    let owner = owner(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (listed, watching) = (window.state::<Listed>(), window.state::<Watching>());
+        match dropped.work(&dest, |folder| open_here(&listed, &watching, folder))? {
+            Some((sources, moving)) => fileops::transfer(owner, &sources, &dest, moving),
+            None => Ok(false),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Where the session is kept: one fixed file in the app's config folder.
 fn session_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
@@ -437,6 +476,7 @@ pub fn run() {
         .manage(Searches::default())
         .manage(Listed::default())
         .manage(Watching::default())
+        .manage(drop::Drags::default())
         .manage(icons::Icons::default())
         .manage(unpack::Unpacked::new(copies(&context.config().identifier)))
         // Pictures only: the icon or the thumbnail of a full, plain path at
@@ -480,6 +520,14 @@ pub fn run() {
                 let range = request.headers().get("range").and_then(|range| range.to_str().ok());
                 responder.respond(content::answer(&request.uri().to_string(), range));
             });
+        })
+        .on_page_load(|webview, load| {
+            if let tauri::webview::PageLoadEvent::Finished = load.event()
+                && let Some(window) = webview.app_handle().get_webview_window(webview.label())
+            {
+                // Nothing can be dropped on the search box.
+                drop::register(&window, webview.label() == "main");
+            }
         })
         .on_window_event(|window, event| {
             use tauri::WindowEvent::{CloseRequested, Focused};
@@ -526,7 +574,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, find, hide_box, list_dir, new_folder, open_path, paste, read_text,
+            copy, delete, drag_target, drop_here, find, hide_box, list_dir, new_folder, open_path, paste, read_text,
             rename, search, send, session_load, session_save, show_in_app, unpack, unwatch, watch
         ])
         .build(context)

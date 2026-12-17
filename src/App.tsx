@@ -427,6 +427,61 @@ function QuickLook({ entry, onArrow, onClose, onGone }: {
 /// Whether a preview is over the window: the window's own keys then wait.
 const covered = () => document.querySelector("dialog[open]") !== null;
 
+/// Where the mouse is during a drag from another program, as the core tells
+/// it: in the screen's pixels, which a page that is zoomed does not count in.
+/// A drop has a number, by which the core knows its files and their folder.
+type At = { x: number; y: number; number: number };
+/// What files would be dropped into there: an element whose `data-drop` names
+/// the folder, or is empty where there is none to name (search hits).
+const under = ({ x, y }: At) =>
+  covered()
+    ? null
+    : (document.elementFromPoint(x / devicePixelRatio, y / devicePixelRatio)?.closest<HTMLElement>("[data-drop]") ?? null);
+
+/// Marks what is under a drag and tells the core which folder that is, which
+/// answers the program dragged from. The marks are put on the elements
+/// directly: they last as long as the mouse is there, and no list is drawn
+/// again for them.
+function followDrags() {
+  let marked: HTMLElement | null = null;
+  // The folder the core was told last; undefined once it has forgotten it.
+  let aimed: string | null | undefined;
+  let telling: Promise<unknown> = Promise.resolve();
+  const why = (text?: string) => {
+    document.querySelectorAll("[data-why]").forEach((one) => one.removeAttribute("data-why"));
+    if (text) marked?.closest("section")?.setAttribute("data-why", text);
+  };
+  const mark = (element: HTMLElement | null) => {
+    if (element === marked) return;
+    marked?.removeAttribute("data-dropping");
+    element?.setAttribute("data-dropping", "");
+    marked = element;
+  };
+  const over = (at: At) => {
+    const element = under(at);
+    mark(element);
+    const named = element?.dataset.drop;
+    const dest = named || null;
+    if (named === "") why("Search results are not a folder: clear the search to drop files here.");
+    else if (dest === null || dest !== aimed) why();
+    if (dest === aimed) return;
+    aimed = dest;
+    // One after the other: the last one told is the one that counts.
+    telling = telling.then(() => invoke("drag_target", { dest })).catch((e) => dest === aimed && why(String(e)));
+  };
+  const end = () => {
+    mark(null);
+    why();
+    aimed = undefined;
+  };
+  const listening = [
+    listen<At>("drag-over", (event) => over(event.payload)),
+    listen("drag-leave", end),
+    listen("drag-drop", end),
+  ];
+  return () => listening.forEach((one) => void one.then((stop) => stop()));
+}
+
 /// The entry's preview beside the files. It follows the selection once that
 /// has settled; the last entry stays until then. The keyboard comes here only
 /// by a click or Tab, and goes back to the list through `onBack`.
@@ -491,13 +546,18 @@ function Column({
   return (
     <Virtuoso
       className="column"
+      data-drop={folder}
       // Out of Tab's way: the list around the columns is the one stop.
       tabIndex={-1}
       aria-label={folder}
       data={entries}
       initialTopMostItemIndex={Math.max(0, at)}
       itemContent={(index, entry) => (
-        <div className={`row${index === at ? " on-way" : ""}${entry.hidden ? " faint" : ""}`} onClick={() => onPick(entry)}>
+        <div
+          className={`row${index === at ? " on-way" : ""}${entry.hidden ? " faint" : ""}`}
+          data-drop={entry.isDir ? entry.path : undefined}
+          onClick={() => onPick(entry)}
+        >
           {icon(entry, 16)}
           <span className={entry.isDir ? "name dir" : "name"}>{entry.name}</span>
         </div>
@@ -529,6 +589,7 @@ const components: TableComponents<Entry, RowContext> = {
     <tr
       {...props}
       className={`${context.rows.has(props["data-index"]) ? "selected" : ""}${item.hidden ? " faint" : ""}`}
+      data-drop={item.isDir && !context.searching ? item.path : undefined}
       onClick={(e) => context.select(props["data-index"], { ctrl: e.ctrlKey, shift: e.shiftKey })}
       onDoubleClick={() => context.open(item)}
     />
@@ -656,6 +717,7 @@ function Tab({
   const view = useRef({ listing, selected, picked });
   view.current = { listing, selected, picked };
   // Readings of the open folder asked for, and the latest one shown.
+  const panel = useRef<HTMLElement>(null);
   const asked = useRef(0);
   const shownReading = useRef(0);
   const table = useRef<TableVirtuosoHandle>(null);
@@ -1064,6 +1126,17 @@ function Tab({
     if (active && !wasActive.current) reload.current(true);
     wasActive.current = active;
   }, [active]);
+  // Files dropped on this tab. Let go just beside every tab, they were still
+  // taken: the first one sees to them.
+  const dropped = useRef(drop);
+  dropped.current = drop;
+  useEffect(() => {
+    const listening = listen<At>("drag-drop", (event) => {
+      const on = under(event.payload)?.closest("section") ?? document.querySelector("section:not([hidden])");
+      if (on === panel.current) void dropped.current(event.payload.number);
+    });
+    return () => void listening.then((stop) => stop());
+  }, []);
   // Hidden entries switched: listed again with or without them, the columns
   // beside the folder too. A tab behind lists again when it comes to the front.
   const wasShown = useRef(hidden.shown);
@@ -1184,6 +1257,26 @@ function Tab({
     } catch (e) {
       setError(String(e));
     }
+    await refresh(before);
+    working.current = false;
+  }
+
+  /// Has the files of drop `number` put into the folder they were dropped on,
+  /// here or in one beside it. The core knows both.
+  async function drop(number: number) {
+    if (working.current) return setError("Something else is still being done here. Drop the files again after it.");
+    working.current = true;
+    const before = latest.current;
+    try {
+      // False: nothing to do, or cancelled in a shell dialog, though part may
+      // already be there.
+      await invoke<boolean>("drop_here", { number });
+      setError(null);
+    } catch (e) {
+      setError(String(e));
+    }
+    // It may have gone into a column beside the folder.
+    setStale((count) => count + 1);
     await refresh(before);
     working.current = false;
   }
@@ -1354,7 +1447,7 @@ function Tab({
   }
 
   return (
-    <section role="tabpanel" hidden={!active} onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
+    <section ref={panel} role="tabpanel" hidden={!active} data-drop={results ? "" : listing?.path} onKeyDown={(e) => e.key === "Escape" && clearSearch()}>
       <div className="bar">
         <form
           onSubmit={(e) => {
@@ -1436,6 +1529,7 @@ function Tab({
               className={`cell${rows.has(index) ? " selected" : ""}${entry.hidden ? " faint" : ""}`}
               // Where a hit is: the cell has no room for it.
               title={results ? entry.path : undefined}
+              data-drop={entry.isDir && !results ? entry.path : undefined}
               onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
               onDoubleClick={() => open(entry)}
             >
@@ -1492,6 +1586,7 @@ function Tab({
                 className={`row${rows.has(index) ? " selected" : ""}${entry.hidden ? " faint" : ""}`}
                 // Where a hit is: the column has no room for it.
                 title={results ? entry.path : undefined}
+                data-drop={entry.isDir && !results ? entry.path : undefined}
                 onClick={(e) => select(index, { ctrl: e.ctrlKey, shift: e.shiftKey })}
                 onDoubleClick={() => open(entry)}
               >
@@ -1869,6 +1964,7 @@ function App() {
   const [last, setLast] = useState<Session | null | undefined>(undefined);
   // What each pane keeps for the session, as it last reported.
   const [kept, setKept] = useState<(Kept | null)[]>([null, null]);
+  useEffect(followDrags, []);
   // The session as last saved, or as loaded, and the saves on their way.
   const saved = useRef("");
   const saving = useRef<Promise<unknown>>(Promise.resolve());

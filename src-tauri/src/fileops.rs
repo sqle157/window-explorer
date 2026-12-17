@@ -221,7 +221,7 @@ pub fn transfer(
     )
 }
 
-fn transfer_with(
+pub(crate) fn transfer_with(
     owner: isize,
     sources: &[PathBuf],
     dest: &str,

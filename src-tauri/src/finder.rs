@@ -78,6 +78,8 @@ pub fn make(app: &AppHandle) -> tauri::Result<()> {
         .always_on_top(true)
         .skip_taskbar(true)
         .visible(false)
+        // `drop` has one of ours.
+        .disable_drag_drop_handler()
         // The keyboard is the main window's, which is opening.
         .focused(false)
         .build()?;

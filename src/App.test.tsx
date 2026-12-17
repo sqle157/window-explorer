@@ -90,6 +90,15 @@ let unwatched: number[];
 let sent: [string[], string, boolean][];
 // Set to make `send` fail with this text.
 let sendFails: string | null;
+// Each folder `drag_target` was told, null for none, and why it refuses one.
+let aimed: (string | null)[];
+let refuses: Record<string, string>;
+// The number of each drop `drop_here` was sent, and the folder it went into,
+// the last one aimed at; a file `pasted.txt` then appears in it.
+let drops: number[];
+let droppedInto: string[];
+// Set to make `drop_here` fail with this text.
+let dropFails: string | null;
 // What `session_load` answers: the session saved last, if any.
 let session: unknown;
 // Set to make `session_load` fail with this text.
@@ -148,6 +157,11 @@ beforeEach(() => {
   unwatched = [];
   sent = [];
   sendFails = null;
+  aimed = [];
+  refuses = {};
+  drops = [];
+  droppedInto = [];
+  dropFails = null;
   session = null;
   sessionFails = null;
   savedSessions = [];
@@ -183,6 +197,22 @@ beforeEach(() => {
       await slow.send;
       if (sendFails) throw sendFails;
       if (moving) gone.push(...paths);
+      return true;
+    }
+    if (cmd === "drag_target") {
+      const dest = (args as { dest: string | null }).dest;
+      aimed.push(dest);
+      await slow[`aim ${dest}`];
+      if (dest !== null && refuses[dest]) throw refuses[dest];
+      return;
+    }
+    if (cmd === "drop_here") {
+      const dest = aimed.filter((one) => one !== null).pop()!;
+      drops.push((args as { number: number }).number);
+      droppedInto.push(dest);
+      await slow.drop;
+      if (dropFails) throw dropFails;
+      pastedInto.push(dest);
       return true;
     }
     if (cmd === "copy") {
@@ -5336,4 +5366,254 @@ test("an order the app does not know opens by name, and the tabs keep their own 
     await user.click(screen.getAllByRole("tab")[at]);
     await waitFor(() => expect(inRows()).toEqual(rows));
   }
+});
+
+// Dragging files in. The core says where the mouse is; what is there is the
+// page's to find, which the test page cannot: it is told.
+const dragOver = async (element: Element | null, name = "drag-over", number = 0) => {
+  document.elementFromPoint = () => element;
+  await emit(name, { x: 10, y: 10, number });
+};
+const dropOn = async (element: Element | null, number = 1) => {
+  await dragOver(element);
+  await dragOver(element, "drag-drop", number);
+};
+const marks = () => [...document.querySelectorAll("[data-dropping]")];
+const lastAim = () => aimed[aimed.length - 1];
+const whyNot = () => document.querySelector<HTMLElement>("[data-why]")?.dataset.why ?? null;
+
+test("a drag over a folder's row aims at it, and elsewhere at the open folder", async () => {
+  start();
+  const folder = (await screen.findByText("Docs")).closest("tr")!;
+
+  await dragOver(screen.getByText("Docs"));
+  await waitFor(() => expect(aimed).toEqual([`${HOME}\\Docs`]));
+  expect(marks()).toEqual([folder]);
+
+  // Still there: the core is not told again.
+  await dragOver(folder);
+  expect(aimed).toHaveLength(1);
+
+  await dragOver(screen.getByText("notes.txt"));
+  await waitFor(() => expect(lastAim()).toBe(HOME));
+  expect(marks()).toEqual([screen.getByRole("tabpanel")]);
+  await dragOver(filesList());
+  expect(aimed).toEqual([`${HOME}\\Docs`, HOME]);
+});
+
+test("a drag aims at a folder's cell in the grid", async () => {
+  session = onePane([HOME], 0, ["grid"]);
+  start();
+
+  await dragOver(await screen.findByText("Docs"));
+
+  await waitFor(() => expect(aimed).toEqual([`${HOME}\\Docs`]));
+  expect(marks()).toEqual([screen.getByText("Docs").closest(".cell")]);
+});
+
+test("in the columns a drag aims at the folder under it, or the column's own", async () => {
+  session = onePane([HOME], 0, ["columns"]);
+  start();
+  await waitFor(() => expect(cols().length).toBeGreaterThan(2));
+  const [drive, users] = cols();
+
+  await dragOver(within(drive as HTMLElement).getByText("Users"));
+  await waitFor(() => expect(lastAim()).toBe("C:\\Users"));
+  await dragOver(drive);
+  await waitFor(() => expect(lastAim()).toBe("C:\\"));
+  await dragOver(within(users as HTMLElement).getByText("me"));
+  await waitFor(() => expect(lastAim()).toBe(HOME));
+  await dragOver(screen.getByText("Docs"));
+  await waitFor(() => expect(lastAim()).toBe(`${HOME}\\Docs`));
+  await dragOver(screen.getByText("notes.txt"));
+  await waitFor(() => expect(lastAim()).toBe(HOME));
+});
+
+test("a drag aims at nothing outside the folders, or while a preview covers them", async () => {
+  const user = start();
+  await dragOver(await screen.findByText("notes.txt"));
+  await waitFor(() => expect(lastAim()).toBe(HOME));
+
+  await dragOver(document.body);
+  await waitFor(() => expect(lastAim()).toBeNull());
+  expect(marks()).toEqual([]);
+
+  await dragOver(screen.getByText("notes.txt"));
+  await waitFor(() => expect(lastAim()).toBe(HOME));
+  await user.click(screen.getByText("notes.txt"));
+  await user.keyboard(" ");
+  await dragOver(await screen.findByRole("dialog"));
+  await waitFor(() => expect(lastAim()).toBeNull());
+});
+
+test("files are dropped into the pane under the mouse, not the active one", async () => {
+  session = {
+    split: true,
+    active: 0,
+    panes: [
+      { tabs: ["C:\\Users"], views: ["details"], front: 0 },
+      { tabs: [`${HOME}\\Docs`], views: ["details"], front: 0 },
+    ],
+  };
+  start();
+  await waitFor(() => expect(paneAddress("Right")).toBe(`${HOME}\\Docs`));
+  await waitFor(() => expect(paneAddress("Left")).toBe("C:\\Users"));
+
+  await dragOver(paneList("Right"));
+  await waitFor(() => expect(aimed).toEqual([`${HOME}\\Docs`]));
+  await dragOver(paneList("Right"), "drag-drop", 7);
+
+  await waitFor(() => expect(droppedInto).toEqual([`${HOME}\\Docs`]));
+  expect(drops).toEqual([7]);
+  // And shows there.
+  await waitFor(() => expect(paneFront("Right").getByText("pasted.txt")).toBeTruthy());
+  expect(marks()).toEqual([]);
+});
+
+test("files dropped on a folder's row go into it", async () => {
+  start();
+  const row = await screen.findByText("Docs");
+
+  await dropOn(row);
+
+  await waitFor(() => expect(droppedInto).toEqual([`${HOME}\\Docs`]));
+  expect(address()).toBe(HOME);
+});
+
+test("files let go just beside the folders are still fetched, once", async () => {
+  // The cursor still showed the folder: the core has taken them.
+  session = { split: true, active: 0, panes: [onePane([HOME, "C:\\"]).panes[0], onePane([HOME]).panes[0]] };
+  start();
+  await waitFor(() => expect(paneAddress("Left")).toBe(HOME));
+  await waitFor(() => expect(paneAddress("Right")).toBe(HOME));
+  await dragOver(paneList("Left"));
+
+  await dragOver(document.body, "drag-drop", 3);
+
+  await waitFor(() => expect(drops).toEqual([3]));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(drops).toEqual([3]);
+});
+
+test("only the tab in front fetches what is dropped on its pane", async () => {
+  session = onePane([HOME, "C:\\Users"], 1);
+  const user = start();
+  await waitFor(() => expect(frontAddress()).toBe("C:\\Users"));
+  await user.click(screen.getAllByRole("tab")[0]);
+  await waitFor(() => expect(frontAddress()).toBe(HOME));
+
+  await dropOn(screen.getByText("notes.txt"));
+
+  await waitFor(() => expect(droppedInto).toEqual([HOME]));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(drops).toHaveLength(1);
+});
+
+test("a drag is followed in a page that is zoomed", async () => {
+  start();
+  const row = await screen.findByText("Docs");
+  const asked: number[][] = [];
+  document.elementFromPoint = (x, y) => (asked.push([x, y]), row);
+  vi.stubGlobal("devicePixelRatio", 2);
+
+  await emit("drag-over", { x: 100, y: 60, number: 0 });
+
+  vi.unstubAllGlobals();
+  expect(asked).toEqual([[50, 30]]);
+});
+
+test("a drop that fails says why in its pane", async () => {
+  dropFails = "The disk is full.";
+  session = {
+    split: true,
+    active: 0,
+    panes: [{ tabs: [HOME], views: ["details"], front: 0 }, { tabs: [`${HOME}\\Docs`], views: ["details"], front: 0 }],
+  };
+  start();
+  await waitFor(() => expect(paneAddress("Right")).toBe(`${HOME}\\Docs`));
+
+  await dropOn(paneList("Right"));
+
+  await waitFor(() => expect(paneFront("Right").getByRole("alert").textContent).toBe("The disk is full."));
+  expect(paneFront("Left").queryByRole("alert")).toBeNull();
+});
+
+test("a second drop waits for the first: it is refused, and says so", async () => {
+  let done = () => {};
+  slow.drop = new Promise((resolve) => (done = resolve));
+  start();
+  const row = await screen.findByText("Docs");
+  await dropOn(row);
+  await waitFor(() => expect(droppedInto).toHaveLength(1));
+
+  await dropOn(row, 2);
+
+  expect((await screen.findByRole("alert")).textContent).toContain("again");
+  expect(droppedInto).toHaveLength(1);
+  done();
+});
+
+test("a drag over search hits is refused, and the pane says why", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByRole("searchbox"), "doc");
+  await waitFor(() => expect(inRows()[0]).toContain(`${HOME}\\Docs`));
+
+  // Not into the folder found, either.
+  await dragOver(filesList().querySelector("td.name"));
+
+  await waitFor(() => expect(whyNot()).toMatch(/search/i));
+  expect(aimed.filter(Boolean)).toEqual([]);
+
+  // Nor does it stay for what is beside the pane.
+  await dragOver(document.body);
+  expect(whyNot()).toBeNull();
+  await dragOver(filesList());
+  expect(whyNot()).not.toBeNull();
+
+  await dragOver(null, "drag-leave");
+  expect(whyNot()).toBeNull();
+});
+
+test("a folder the core refuses says why while the drag is over it", async () => {
+  refuses[HOME] = "An archive is read only";
+  start();
+  await screen.findByText("Docs");
+
+  await dragOver(screen.getByText("notes.txt"));
+  await waitFor(() => expect(whyNot()).toBe("An archive is read only"));
+
+  await dragOver(screen.getByText("Docs"));
+  expect(whyNot()).toBeNull();
+});
+
+test("a refusal that comes late is not shown for another folder", async () => {
+  let answer = () => {};
+  slow[`aim ${HOME}`] = new Promise((resolve) => (answer = resolve));
+  refuses[HOME] = "An archive is read only";
+  start();
+  await dragOver(await screen.findByText("notes.txt"));
+  await waitFor(() => expect(aimed).toEqual([HOME]));
+  await dragOver(screen.getByText("Docs"));
+
+  answer();
+
+  // Told in turn, so that the last one told is the one that counts.
+  await waitFor(() => expect(aimed).toEqual([HOME, `${HOME}\\Docs`]));
+  expect(whyNot()).toBeNull();
+});
+
+test("a drag that leaves takes its mark with it, and the next one starts afresh", async () => {
+  start();
+  const row = await screen.findByText("Docs");
+  await dragOver(row);
+  await waitFor(() => expect(marks()).toHaveLength(1));
+
+  await dragOver(null, "drag-leave");
+  expect(marks()).toEqual([]);
+  expect(droppedInto).toEqual([]);
+
+  // The core has forgotten the folder: it is told again.
+  await dragOver(row);
+  await waitFor(() => expect(aimed).toEqual([`${HOME}\\Docs`, `${HOME}\\Docs`]));
 });
