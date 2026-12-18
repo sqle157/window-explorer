@@ -1450,6 +1450,21 @@ Not as first written down: a folder that fails to list leaves the one before it 
 
 Checked: `pnpm test` (445 passed; three new, each seen failing first) and `pnpm build`. Not seen in the running app.
 
+### The look, slice 3: a sidebar of places (2026-12-18)
+
+One sidebar for the window, left of the panes (`nav.places`): the home folder, then the desktop, documents and downloads where Windows keeps them now (`SHGetKnownFolderPath`: OneDrive moves them), then the fixed drives. The core names them once at the start (`places`, in `src-tauri/src/places.rs`); the drives are found as the indexer's `fixed_drives` finds them, written again because the two crates share no code.
+
+- A click opens the place in the tab in front of the pane that has the keyboard, and the list takes the keyboard. The click reaches the tab through a context (`Asked`) with a turn number; a tab opened later does not act on a click from before it.
+- The place that is open in that pane is marked (`aria-current`).
+- A folder that is not there is left out. One moved onto another place is listed once: a drive's root with the drives, the home folder as Home.
+- If the core does not answer, there is no sidebar and the rest works. Under 720 px the sidebar is hidden: a narrow window is for the files.
+
+Not built, and named so: pinned folders, a way to hide the sidebar that the session keeps, how full a drive is, removable and network drives.
+
+Known limits: a folder moved to a share that does not answer holds the whole list back for as long as Windows waits (a `shortcut:` comment in `places.rs`); a click on the place already open lists it again and puts it on the way back once more; the list is not asked for again when a drive is added.
+
+Checked: `pnpm test` (452 passed; seven new), `cargo test` in `src-tauri` (200 passed; four new), `pnpm build`, `pnpm tauri build --debug --no-bundle`, and an independent review with nothing blocking; its two findings worth their cost (a place listed twice, the tests for two panes and for a tab behind) are in. Four of the UI tests were written with the code and only seen passing. Not seen in the running app.
+
 ## Deferred
 
 | Deferred | What would resolve it |
