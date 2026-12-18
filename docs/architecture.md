@@ -1479,6 +1479,16 @@ Known limits: a click on the folder already open lists it again and puts it on t
 
 Checked: `pnpm test` (461 passed; nine new, the five of the plan each seen failing first), `pnpm build`, an independent review with nothing blocking (Alt+F4, the stale text and the tests for a share and for Enter came from it). Seen in a browser, on the real page over a pretended core: the sidebar with the open place marked, the folders in the address, the field on a click beside them, the status bar with two files selected. Not seen: the running app, and the rule that hides the sidebar under 720 px.
 
+### The look: light as well (2026-12-18)
+
+Asked for after the four slices. "Dark only" no longer holds: the window is light when Windows is set to light for apps (`prefers-color-scheme`), dark otherwise. There is no switch in the app; the title bar already followed Windows.
+
+- The light values are a second set of the variables on `:root` in `src/App.css`. The six colours that were still written outright are variables now (`--faint`, `--field-edge`, `--well`, `--edge`, `--scroll`).
+- **A text preview stays a dark sheet under either look**: shiki colours code with `dark-plus`, made for a dark ground. A light theme for code would be a second theme loaded and a second colouring; not asked for.
+- The accent is still Windows' own where the webview knows `AccentColor`; the fallback is `#005fb8` in light.
+
+Checked: `pnpm build`; seen in a browser over a pretended core with the colour scheme set to light and to dark (list, sidebar, address, search field, status bar, the preview pane with code). The tests do not read the stylesheet and were not run again. Not seen: the running app, the grid, the columns, Quick Look, the search box and the error line in light.
+
 ## Deferred
 
 | Deferred | What would resolve it |
