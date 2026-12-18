@@ -6252,3 +6252,52 @@ test("the mouse no longer says busy once Windows' menu has the keyboard", async 
   expect(screen.getByRole("tabpanel").classList).not.toContain("waiting");
   await act(async () => done());
 });
+
+const statusBar = () => screen.getByRole("tabpanel").querySelector(".status")!.textContent;
+
+test("the status bar counts what the folder holds", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  expect(statusBar()).toContain("2 items");
+
+  await user.dblClick(screen.getByText("Docs"));
+  await screen.findByText("This folder is empty");
+
+  expect(statusBar()).toBe("0 items");
+});
+
+test("the status bar says how much is selected, with its size if it is files only", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await user.click(await screen.findByText("tri-a.txt"));
+
+  await user.keyboard("{Shift>}{ArrowDown}{/Shift}");
+
+  const size = new Intl.NumberFormat(undefined, { notation: "compact", style: "unit", unit: "byte", unitDisplay: "narrow" });
+  expect(statusBar()).toContain(`2 selected, ${size.format(24)}`);
+
+  await user.clear(screen.getByLabelText("Search"));
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{Control>}a{/Control}");
+
+  // A folder among them: what is in it is not known.
+  expect(statusBar()).toMatch(/2 selected$/);
+});
+
+test("the status bar counts search results, and says when there are more", async () => {
+  const user = start();
+  await screen.findByText("Docs");
+
+  await user.type(screen.getByLabelText("Search"), "tri");
+  await screen.findByText("tri-a.txt");
+
+  expect(statusBar()).toContain("3 results");
+
+  await user.clear(screen.getByLabelText("Search"));
+  await user.type(screen.getByLabelText("Search"), "many");
+  await screen.findByText("many.txt");
+
+  expect(statusBar()).toContain("1+ results");
+});

@@ -1007,6 +1007,16 @@ function Tab({
     results?.truncated && "Showing the first 500 results",
   ].filter(Boolean);
 
+  // The line under the list: how many there are, and how much of it is
+  // selected. A folder's size is not known, so with one among them none is said.
+  const marked = [...rows].map((row) => entries[row]).filter(Boolean);
+  const many = (count: number, one: string, more = "") => `${count}${more} ${one}${count === 1 && !more ? "" : "s"}`;
+  const status = [
+    results ? many(entries.length, "result", results.truncated ? "+" : "") : listing ? many(entries.length, "item") : "",
+    marked.length > 0 &&
+      `${marked.length} selected${marked.some((entry) => entry.isDir) ? "" : `, ${sizeFormat.format(marked.reduce((sum, entry) => sum + entry.size, 0))}`}`,
+  ].filter(Boolean);
+
   /// `own`: an archive in its own program, not as a folder.
   function open(entry: Entry, own = false) {
     if (entry.isDir || (enters(entry) && !own)) go(entry.path);
@@ -1896,6 +1906,11 @@ function Tab({
         )}
       />
       )}
+      <footer className="status">
+        {status.map((part) => (
+          <span key={part as string}>{part}</span>
+        ))}
+      </footer>
       {looking && current && (
         <QuickLook
           entry={current}

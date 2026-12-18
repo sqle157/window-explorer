@@ -452,6 +452,21 @@ section[data-why]::after {
   opacity: 0.5;
 }
 
+/* Under the list: how many, and how much is selected. */
+.status {
+  flex: none;
+  display: flex;
+  gap: 16px;
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 4px 16px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--card);
+}
+
 /* Columns: the folders above, the tab's own and the selected folder's, side
    by side, scrolled sideways as one. */
 .files.columns {
