@@ -201,6 +201,39 @@ function Picture({ entry }: { entry: Entry }) {
   );
 }
 
+/// A sign on a button, from the icon font Windows 11 has. Not read out: the
+/// button says what it is.
+const glyph = (code: string) => (
+  <span className="glyph" aria-hidden="true">
+    {code}
+  </span>
+);
+const GLYPH = {
+  back: "\uE72B",
+  up: "\uE74A",
+  add: "\uE710",
+  close: "\uE8BB",
+  search: "\uE721",
+  details: "\uEA37",
+  grid: "\uF0E2",
+  hidden: "\uE890",
+};
+
+/// What a button with only a sign on it is called: in the page, not seen.
+const said = (name: string) => <span className="said">{name}</span>;
+
+/// One the font has none for, drawn on a 16 pixel square.
+const sketch = (path: string) => (
+  <svg className="glyph" aria-hidden="true" viewBox="0 0 16 16">
+    <path d={path} />
+  </svg>
+);
+const SKETCH = {
+  columns: "M2.5 2.5h11v11h-11zM6.2 2.5v11M9.8 2.5v11",
+  split: "M1.5 2.5h13v11h-13zM8 2.5v11",
+  preview: "M1.5 2.5h13v11h-13zM10 2.5v11",
+};
+
 /// The entry's icon, `side` pixels wide.
 export const icon = (entry: Entry, side: number) => (
   <img
@@ -1647,11 +1680,13 @@ function Tab({
             go(address);
           }}
         >
-          <button type="button" onClick={goBack} disabled={back.length === 0}>
-            Back
+          <button type="button" title="Back" onClick={goBack} disabled={back.length === 0}>
+            {glyph(GLYPH.back)}
+            {said("Back")}
           </button>
-          <button type="button" onClick={up} disabled={!listing?.parent}>
-            Up
+          <button type="button" title="Up" onClick={up} disabled={!listing?.parent}>
+            {glyph(GLYPH.up)}
+            {said("Up")}
           </button>
           <input
             aria-label="Address"
@@ -1661,22 +1696,28 @@ function Tab({
           />
         </form>
         {/* Outside the form: a form with two text fields stops submitting on Enter. */}
-        <input
-          type="search"
-          aria-label="Search"
-          placeholder="Search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          spellCheck={false}
-        />
+        <label className="search">
+          {glyph(GLYPH.search)}
+          <input
+            type="search"
+            aria-label="Search"
+            placeholder="Search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            spellCheck={false}
+          />
+        </label>
         <div role="group" aria-label="View" className="views">
           <button type="button" aria-pressed={mode === "details"} title="Details (Ctrl+1)" onClick={() => onMode("details")}>
+            {glyph(GLYPH.details)}
             Details
           </button>
           <button type="button" aria-pressed={mode === "grid"} title="Grid (Ctrl+2)" onClick={() => onMode("grid")}>
+            {glyph(GLYPH.grid)}
             Grid
           </button>
           <button type="button" aria-pressed={mode === "columns"} title="Columns (Ctrl+3)" onClick={() => onMode("columns")}>
+            {sketch(SKETCH.columns)}
             Columns
           </button>
         </div>
@@ -1689,7 +1730,8 @@ function Tab({
             scroller.current?.focus();
           }}
         >
-          Hidden
+          {glyph(GLYPH.hidden)}
+          {said("Hidden")}
         </button>
       </div>
       {error && (
@@ -2066,16 +2108,17 @@ function Pane({
               {title(tab.path)}
             </button>
             <button aria-label={`Close ${title(tab.path)}`} onClick={() => close(tab.id)}>
-              ×
+              {glyph(GLYPH.close)}
             </button>
           </span>
         ))}
-        <button aria-label="New tab" onClick={() => add()}>
-          +
+        <button aria-label="New tab" title="New tab (Ctrl+T)" onClick={() => add()}>
+          {glyph(GLYPH.add)}
         </button>
         {onSplit && (
           <button className="split" aria-pressed={split} title="Two panes (Ctrl+Shift+S)" onClick={onSplit}>
-            Split
+            {sketch(SKETCH.split)}
+            {said("Split")}
           </button>
         )}
         {onPreview && (
@@ -2089,7 +2132,8 @@ function Pane({
             }}
             onClick={onPreview}
           >
-            Preview
+            {sketch(SKETCH.preview)}
+            {said("Preview")}
           </button>
         )}
       </div>

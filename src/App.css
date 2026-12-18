@@ -1,9 +1,98 @@
 :root {
   color-scheme: dark;
-  font: 13px/1.4 "Segoe UI Variable", "Segoe UI", sans-serif;
-  --line: color-mix(in srgb, CanvasText 14%, Canvas);
-  --hover: color-mix(in srgb, CanvasText 6%, Canvas);
-  --selected: color-mix(in srgb, Highlight 35%, Canvas);
+  font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", sans-serif;
+  /* Windows 11, dark: the window, the toolbar joined to the tab in front,
+     and the files on a lighter sheet. */
+  --chrome: #202020;
+  --bar: #2b2b2b;
+  --card: #272727;
+  --text: #fff;
+  --muted: #a6a6a6;
+  --line: #353535;
+  --hover: #ffffff0f;
+  --selected: #ffffff1a;
+  --field: #ffffff0f;
+  --field-line: #ffffff14;
+  --bad: #442726;
+  --accent: #60cdff;
+  --radius: 4px;
+  color: var(--text);
+  background: var(--chrome);
+  scrollbar-color: #ffffff4d transparent;
+}
+
+/* The accent chosen in Windows, where the webview knows it. */
+@supports (color: AccentColor) {
+  :root {
+    --accent: AccentColor;
+  }
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  border: 0;
+  background: none;
+  border-radius: var(--radius);
+}
+
+button:enabled:hover {
+  background: var(--hover);
+}
+
+button:disabled {
+  color: #ffffff5c;
+}
+
+:is(button, input):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* A sign on a button: the icon font Windows 11 has, or drawn like it. */
+.glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  font: 16px/1 "Segoe Fluent Icons", "Segoe MDL2 Assets";
+}
+
+/* Read out, not seen. */
+.said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+svg.glyph {
+  fill: none;
+  stroke: currentColor;
+}
+
+/* A text field as Windows draws one: a faint box, a line under it that takes
+   the accent with the keyboard. */
+.bar input {
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border: 1px solid var(--field-line);
+  border-bottom-color: #ffffff8a;
+  border-radius: var(--radius);
+  background: var(--field);
+  outline: none;
+}
+
+.bar input:focus {
+  background: #1f1f1f;
+  border-bottom-color: var(--accent);
+  box-shadow: inset 0 -1px var(--accent);
 }
 
 html,
@@ -24,46 +113,83 @@ main {
 
 .tabs {
   display: flex;
+  align-items: center;
   gap: 2px;
-  padding: 4px 6px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 6px 8px 0;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
-.tabs button {
-  font: inherit;
-  color: inherit;
-  background: none;
-  border: 0;
-  padding: 4px 8px;
-  white-space: nowrap;
+/* New tab, and the window's two switches at the right. */
+.tabs > button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--muted);
+}
+
+.tabs > button:hover,
+.tabs > [aria-pressed="true"] {
+  color: var(--text);
 }
 
 .tabs .tab {
   display: flex;
-  border-radius: 6px 6px 0 0;
-  color: GrayText;
+  align-items: center;
+  min-width: 96px;
+  height: 34px;
+  padding-right: 6px;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
 }
 
 .tabs .tab:hover {
   background: var(--hover);
 }
 
+/* One piece with the toolbar under it. */
 .tabs .tab.front {
-  background: var(--selected);
-  color: CanvasText;
+  background: var(--bar);
+  color: var(--text);
+}
+
+.tabs .tab button:hover {
+  background: none;
 }
 
 .tabs .tab [role="tab"] {
+  flex: 1;
   max-width: 200px;
+  height: 100%;
+  padding: 0 6px 0 12px;
   overflow: hidden;
+  text-align: left;
   text-overflow: ellipsis;
-  padding-right: 2px;
+  white-space: nowrap;
+  border-radius: 8px 0 0 0;
 }
 
-.tabs button:focus-visible {
-  outline: 2px solid Highlight;
-  outline-offset: -2px;
+.tabs .tab [role="tab"] + button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+}
+
+.tabs .tab [role="tab"] + button:hover {
+  background: var(--selected);
+}
+
+.tabs .tab .glyph {
+  font-size: 10px;
+  width: auto;
+  height: auto;
 }
 
 /* Every tab is laid out, one over the other, so that a hidden one keeps its
@@ -88,9 +214,10 @@ main {
 .bar {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 4px;
-  padding: 6px;
-  border-bottom: 1px solid var(--line);
+  padding: 6px 8px;
+  background: var(--bar);
 }
 
 .bar input {
@@ -98,10 +225,15 @@ main {
   min-width: 0;
 }
 
-.bar button,
-.bar input {
-  font: inherit;
-  padding: 3px 8px;
+.bar button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
 }
 
 .bar form {
@@ -113,14 +245,29 @@ main {
   min-width: 120px;
 }
 
-.bar input[type="search"] {
+/* The search field, with its sign inside it. */
+.bar .search {
   flex: 1 1 140px;
   max-width: 220px;
+  position: relative;
+  display: flex;
+}
+
+.bar .search .glyph {
+  position: absolute;
+  inset: 9px auto auto 10px;
+  font-size: 14px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.bar .search input {
+  padding-left: 32px;
 }
 
 /* Where files being dragged would go. */
 [data-dropping] {
-  outline: 2px solid Highlight;
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
@@ -136,13 +283,14 @@ section[data-why]::after {
   position: absolute;
   inset: auto 0 0;
   padding: 6px 10px;
-  background: color-mix(in srgb, red 25%, Canvas);
+  background: var(--bad);
 }
 
 .notice {
   margin: 0;
-  padding: 4px 10px;
-  color: GrayText;
+  padding: 4px 16px;
+  color: var(--muted);
+  background: var(--card);
   border-bottom: 1px solid var(--line);
 }
 
@@ -154,27 +302,31 @@ section[data-why]::after {
 .files .where {
   margin-left: 10px;
   font-weight: 400;
-  color: GrayText;
+  color: var(--muted);
 }
 
 .error {
   margin: 0;
   padding: 6px 10px;
-  background: color-mix(in srgb, red 25%, Canvas);
+  background: var(--bad);
 }
 
 .files {
   flex: 1;
+  background: var(--card);
 }
 
 .files:focus-visible {
-  outline: 2px solid Highlight;
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
+/* Room at the sides, so that a row is a rounded bar and not a stripe. */
 .files table {
-  width: 100%;
-  border-collapse: collapse;
+  width: calc(100% - 12px);
+  margin: 0 6px 6px;
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
 }
 
@@ -182,32 +334,25 @@ section[data-why]::after {
   text-align: left;
   font-weight: 400;
   padding: 0;
-  background: Canvas;
+  background: var(--card);
   border-bottom: 1px solid var(--line);
-  color: GrayText;
+  color: var(--muted);
 }
 
 .files th button {
   width: 100%;
-  padding: 4px 10px;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 0;
   text-align: inherit;
 }
 
-.files th button:enabled:hover {
-  background: var(--hover);
-}
-
-.files th button:focus-visible {
-  outline: 2px solid Highlight;
-  outline-offset: -2px;
+.files th button:disabled {
+  color: inherit;
 }
 
 .files th[aria-sort] {
-  color: CanvasText;
+  color: var(--text);
 }
 
 /* Not read out: `aria-sort` says it. */
@@ -220,7 +365,8 @@ section[data-why]::after {
 }
 
 .files td {
-  padding: 4px 10px;
+  height: 32px;
+  padding: 0 10px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -238,7 +384,20 @@ section[data-why]::after {
   font-variant-numeric: tabular-nums;
 }
 
-.files tbody tr:hover {
+.files td:first-child {
+  position: relative;
+  border-radius: var(--radius) 0 0 var(--radius);
+}
+
+.files td:last-child {
+  border-radius: 0 var(--radius) var(--radius) 0;
+}
+
+.files td:not(.name) {
+  color: var(--muted);
+}
+
+.files tbody tr:hover td {
   background: var(--hover);
 }
 
@@ -247,23 +406,44 @@ section[data-why]::after {
   user-select: none;
 }
 
-.files tr.selected {
+.files tr.selected td {
   background: var(--selected);
 }
 
-.files .dir {
-  font-weight: 600;
+/* What Windows marks a selection with: a short bar in the accent. */
+.files tr.selected td:first-child::before,
+.files .column.own .row.selected::before,
+.finder .hit.selected::before {
+  content: "";
+  position: absolute;
+  inset: 25% auto 25% 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
 }
 
 .files .empty {
-  padding: 24px 10px;
-  color: GrayText;
+  padding: 24px 16px;
+  color: var(--muted);
+}
+
+.files td.empty,
+.files tbody tr:hover td.empty {
+  background: none;
 }
 
 .files input.rename {
   width: 100%;
   box-sizing: border-box;
-  font: inherit;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: #1f1f1f;
+  outline: none;
+}
+
+.files td input.rename {
+  width: calc(100% - 22px);
 }
 
 /* A hidden entry, when those are shown: icon and name alike. */
@@ -288,9 +468,14 @@ section[data-why]::after {
 }
 
 .files .column .row {
+  position: relative;
   display: flex;
   align-items: center;
-  padding: 4px 10px;
+  height: 28px;
+  box-sizing: border-box;
+  margin: 0 4px;
+  padding: 0 8px;
+  border-radius: var(--radius);
   white-space: nowrap;
   cursor: default;
   user-select: none;
@@ -335,9 +520,10 @@ section[data-why]::after {
 
 .files .cell {
   box-sizing: border-box;
-  height: 100%;
-  padding: 8px 4px 0;
-  border-radius: 4px;
+  height: calc(100% - 4px);
+  margin: 2px;
+  padding: 6px 4px 0;
+  border-radius: var(--radius);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -391,8 +577,8 @@ section[data-why]::after {
   margin: 0;
   padding: 24px;
   border: 0;
-  background: color-mix(in srgb, Canvas 92%, transparent);
-  color: CanvasText;
+  background: color-mix(in srgb, var(--chrome) 94%, transparent);
+  color: var(--text);
 }
 
 .look:focus {
@@ -433,8 +619,9 @@ section[data-why]::after {
   margin: 0;
   padding: 12px;
   overflow: auto;
-  background: Canvas;
-  font: 13px/18px Consolas, monospace;
+  border-radius: var(--radius);
+  background: #1f1f1f;
+  font: 13px/18px "Cascadia Mono", Consolas, monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   tab-size: 4;
@@ -459,7 +646,7 @@ section[data-why]::after {
   max-width: 100%;
   text-align: center;
   overflow-wrap: anywhere;
-  color: GrayText;
+  color: var(--muted);
 }
 
 /* Not for what takes a moment only. */
@@ -474,7 +661,7 @@ section[data-why]::after {
 }
 
 :is(.look, .preview) .name {
-  color: CanvasText;
+  color: var(--text);
 }
 
 :is(.look, .preview) .about {
@@ -490,6 +677,7 @@ section[data-why]::after {
   flex: 0 0 35%;
   box-sizing: border-box;
   min-width: 0;
+  background: var(--card);
   border-left: 1px solid var(--line);
 }
 
@@ -509,11 +697,12 @@ section[data-why]::after {
 }
 
 .preview pre:focus-visible {
-  outline: 2px solid Highlight;
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-.bar button[aria-pressed="true"] {
+.bar button[aria-pressed="true"],
+.tabs > [aria-pressed="true"] {
   background: var(--selected);
 }
 
@@ -532,16 +721,20 @@ main > .pane {
 
 /* Of two panes, the one without the keyboard has its tab dimmed. */
 .pane:not(.active) .tab.front {
-  background: var(--hover);
-  color: GrayText;
+  color: var(--muted);
 }
 
 .tabs .split {
   margin-left: auto;
 }
 
-.tabs [aria-pressed="true"] {
-  color: Highlight;
+/* A pane too narrow for the toolbar in one line: the views by their signs
+   alone. They keep their names. */
+@container (max-width: 640px) {
+  .bar .views button {
+    font-size: 0;
+    gap: 0;
+  }
 }
 
 /* A narrow pane, as two beside a preview: room for the names first. */
@@ -557,13 +750,12 @@ main > .pane {
   flex-direction: column;
   height: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--line);
+  background: var(--bar);
+  border: 1px solid #ffffff1f;
 }
 
 .finder input {
-  font: inherit;
   font-size: 18px;
-  color: inherit;
   background: none;
   border: 0;
   border-bottom: 1px solid var(--line);
@@ -581,11 +773,14 @@ main > .pane {
 }
 
 .finder .hit {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 8px;
-  border-radius: 4px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-radius: var(--radius);
   cursor: default;
 }
 
@@ -615,7 +810,7 @@ main > .pane {
 
 .finder .hit .where,
 .finder footer {
-  color: GrayText;
+  color: var(--muted);
 }
 
 .finder footer {
