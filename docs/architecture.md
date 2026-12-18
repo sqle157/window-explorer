@@ -1424,6 +1424,24 @@ Known limits: a crash in another program's extension takes the app down; "Open" 
 
 Checked in the running app with a real mouse and keys: the menu on a file, two files and a folder, from the mouse and the menu key; Escape, then the arrow keys; the list under "Open with"; Properties left open and closed; Create shortcut for two files; a cut pasted afterwards; Delete, with the list following; a click and a key while it loads; a file gone meanwhile. After twelve menus the app had ten more threads, and three half a minute later. Not checked: choosing any entry of another program, an extension that hangs or crashes, search hits, a screen scaled to other than 100%.
 
+### The look: Windows 11 (2026-12-18)
+
+Put in before slice 7, at the user's wish: the window until now was the system's colours and its plain buttons. Four directions were shown side by side as one throwaway page (quiet minimal, industrial brutalist, Windows 11, Finder-like); the user chose Windows 11.
+
+Decided:
+- **Dark only**, as assumed from the start. Every colour is a variable on `:root` in `src/App.css`, so a light look is a second set of values.
+- **The signs on buttons are Segoe Fluent Icons**, the font Windows 11 has: no dependency, and what Windows itself draws (`glyph`). Three it has none for are drawn as lines (`sketch`): columns, two panes, the preview pane.
+- **A button with only a sign keeps its name in the page**, not seen (`said`), so it is read out, and the tests that find `Back` and `Up` by their text were not touched.
+- **Nothing moves.** Selecting, hovering and switching tabs or views happen hundreds of times a day.
+- The accent is the one chosen in Windows where the webview knows `AccentColor`, else `#60cdff`.
+- A pane under 640 px shows the views by their signs alone, so the toolbar stays in one or two lines.
+
+Slice 1 is the look alone, with no behaviour changed: the tab in front is one piece with the toolbar, fields have Windows' line under them, a selected row is a rounded bar with a short bar in the accent, the same in the grid, the columns and the search box.
+
+Still to come, in this order: a status bar, a sidebar of places and drives, the address as a row of folders. Not planned yet: real Mica and tabs in the title bar, which need a try in the running app first.
+
+Checked: `pnpm test` (442 passed, no test edited) and `pnpm build`. The look was checked in a browser, on the real page over a pretended core (details, grid, columns, two panes with the preview pane, rename, the search box): the signs are drawn. Not checked in the running app, where the window was hidden when it was to be photographed: icons from the core, Quick Look, the drop marks, and whether `AccentColor` is known there.
+
 ## Deferred
 
 | Deferred | What would resolve it |
