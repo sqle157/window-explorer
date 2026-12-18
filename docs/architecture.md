@@ -1442,6 +1442,14 @@ Still to come, in this order: a status bar, a sidebar of places and drives, the 
 
 Checked: `pnpm test` (442 passed, no test edited) and `pnpm build`. The look was checked in a browser, on the real page over a pretended core (details, grid, columns, two panes with the preview pane, rename, the search box): the signs are drawn. Not checked in the running app, where the window was hidden when it was to be photographed: icons from the core, Quick Look, the drop marks, and whether `AccentColor` is known there.
 
+### The look, slice 2: a status bar (2026-12-18)
+
+Under each tab's list, a line (`.status`): how many entries the folder holds, or how many results a search found ("500+ results" at the limit), then how many are selected and, when they are files only, their size together. A folder's size is not known, so with one among them none is said. It is fed from what `Tab` already holds; nothing is asked of the core.
+
+Not as first written down: a folder that fails to list leaves the one before it in the tab, so the line stays with that one and is not emptied. It is not a `role="status"`: the line that says a search is running has that, and this one changes with every arrow key.
+
+Checked: `pnpm test` (445 passed; three new, each seen failing first) and `pnpm build`. Not seen in the running app.
+
 ## Deferred
 
 | Deferred | What would resolve it |
