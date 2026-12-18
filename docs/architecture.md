@@ -1465,6 +1465,20 @@ Known limits: a folder moved to a share that does not answer holds the whole lis
 
 Checked: `pnpm test` (452 passed; seven new), `cargo test` in `src-tauri` (200 passed; four new), `pnpm build`, `pnpm tauri build --debug --no-bundle`, and an independent review with nothing blocking; its two findings worth their cost (a place listed twice, the tests for two panes and for a tab behind) are in. Four of the UI tests were written with the code and only seen passing. Not seen in the running app.
 
+### The look, slice 4: the address as a row of folders (2026-12-18)
+
+The address is a button for each folder on the way (`wayTo`: a drive or a share is the first, an archive is one of them) until it has the keyboard; then it is the path as text. The text field stays in the page under the buttons (`.crumbs` lies over it and is hidden while the field has the keyboard), so everything that typed into `Address` works as before.
+
+- A click on a folder opens it and the list takes the keyboard.
+- A click beside the folders, F4 or Alt+D gives the path as text, all of it selected, and it is the open folder's path whatever was typed there before and left. Alt+F4 and F4 with any other modifier are not taken.
+- Escape in the field drops what was typed, puts the folders back and leaves a search as it is.
+- **Changed:** a typed path that opens now gives the list the keyboard, as in Windows' own; one that fails keeps it in the field with the text, to be put right.
+- **The folders are named by `aria-label` and drawn by the stylesheet** (`content: attr(data-name)`): the name is then not text in the page a second time beside the entry in the list, which is how hundreds of tests find an entry. A screen reader hears "Users, button".
+
+Known limits: a click on the folder already open lists it again and puts it on the way back once more; going up through a button selects the first entry, not the folder come from; Tab from Up reaches the text field, and the buttons only with Shift+Tab from Search; no test for a click in the pane without the keyboard.
+
+Checked: `pnpm test` (461 passed; nine new, the five of the plan each seen failing first), `pnpm build`, an independent review with nothing blocking (Alt+F4, the stale text and the tests for a share and for Enter came from it). Seen in a browser, on the real page over a pretended core: the sidebar with the open place marked, the folders in the address, the field on a click beside them, the status bar with two files selected. Not seen: the running app, and the rule that hides the sidebar under 720 px.
+
 ## Deferred
 
 | Deferred | What would resolve it |
