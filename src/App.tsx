@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { listen } from "@tauri-apps/api/event";
@@ -21,6 +21,18 @@ export type Entry = { name: string; path: string; isDir: boolean; size: number; 
 /// Whether entries Windows marks hidden are listed, and the switch:
 /// one choice for the window.
 const Hidden = createContext({ shown: false, toggle: () => {} });
+/// The folders on the way to `path`, each with its own path: the buttons of
+/// the address. A share (`\\\\server\\share`) is one of them, like a drive.
+function wayTo(path: string): { name: string; path: string }[] {
+  const share = path.startsWith("\\\\");
+  const parts = path.split("\\").filter(Boolean);
+  const first = share ? 1 : 0;
+  return parts.slice(first).map((part, at) => {
+    const upTo = (share ? "\\\\" : "") + parts.slice(0, first + at + 1).join("\\");
+    return at > 0 ? { name: part, path: upTo } : { name: share ? upTo : part, path: share ? upTo : `${upTo}\\` };
+  });
+}
+
 /// A place in the sidebar, as the core's `places` names it.
 type Place = { name: string; path: string; kind: "home" | "folder" | "drive" };
 /// The place last clicked there, for the tab in front of pane `pane` to open;
@@ -1681,6 +1693,17 @@ function Tab({
       entry.name
     );
 
+  // The address is a row of folders until it has the keyboard; then the path
+  // as text, to type over or copy.
+  const field = useRef<HTMLInputElement>(null);
+  const [typing, setTyping] = useState(false);
+  const toAddress = () => {
+    // The open folder's path, not what was typed there and left; before it is selected.
+    if (listing) flushSync(() => setAddress(listing.path));
+    field.current?.focus();
+    field.current?.select();
+  };
+
   /// The keyboard back from the preview, unless the other pane was turned to.
   function toList() {
     const list = scroller.current;
@@ -1696,13 +1719,21 @@ function Tab({
       data-drop={results ? "" : listing?.path}
       // While files are dragged the keys are meant for that.
       onKeyDownCapture={(e) => dragging.current && e.stopPropagation()}
-      onKeyDown={(e) => e.key === "Escape" && clearSearch()}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") clearSearch();
+        // As in Windows' own.
+        else if ((e.key === "F4" && !e.altKey && !e.ctrlKey && !e.shiftKey) || (e.altKey && !e.ctrlKey && e.key.toLowerCase() === "d")) {
+          e.preventDefault();
+          toAddress();
+        }
+      }}
     >
       <div className="bar">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            go(address);
+            // Gone there: the folders show again, and the keys are for the list.
+            go(address).then((opened) => opened && field.current === document.activeElement && toList());
           }}
         >
           <button type="button" title="Back" onClick={goBack} disabled={back.length === 0}>
@@ -1713,12 +1744,54 @@ function Tab({
             {glyph(GLYPH.up)}
             {said("Up")}
           </button>
-          <input
-            aria-label="Address"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-            spellCheck={false}
-          />
+          <div className="address">
+            <input
+              ref={field}
+              aria-label="Address"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              onFocus={() => setTyping(true)}
+              onBlur={() => setTyping(false)}
+              onKeyDown={(e) => {
+                if (e.key !== "Escape") return;
+                // Not the search's to clear.
+                e.stopPropagation();
+                // What was typed is dropped.
+                if (listing) setAddress(listing.path);
+                toList();
+              }}
+              spellCheck={false}
+            />
+            <div
+              role="group"
+              aria-label="Path"
+              className="crumbs"
+              hidden={typing}
+              // Beside the folders: the path as text.
+              onMouseDown={(e) => {
+                if (e.target !== e.currentTarget) return;
+                e.preventDefault();
+                toAddress();
+              }}
+            >
+              {wayTo(listing?.path ?? "").map((folder, at, all) => (
+                // Named by a label and drawn by the stylesheet: the name is not
+                // text in the page a second time, beside the entry in the list.
+                <button
+                  key={folder.path}
+                  type="button"
+                  aria-label={folder.name}
+                  data-name={folder.name}
+                  title={folder.path}
+                  aria-current={at === all.length - 1 || undefined}
+                  onClick={() => {
+                    go(folder.path);
+                    toList();
+                  }}
+                />
+              ))}
+            </div>
+          </div>
         </form>
         {/* Outside the form: a form with two text fields stops submitting on Enter. */}
         <label className="search">

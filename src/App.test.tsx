@@ -6403,3 +6403,145 @@ test("a place opens in the tab in front only", async () => {
   await waitFor(() => expect(frontTab()).toBe(0));
   expect(frontAddress()).toBe(HOME);
 });
+
+// Hidden while the address has the keyboard, and still to be found then.
+const pathBar = () => screen.getByRole("tabpanel").querySelector<HTMLElement>(".crumbs")!;
+const crumbs = () => within(pathBar()).getAllByRole("button").map((crumb) => crumb.getAttribute("aria-label"));
+const addressField = () => front().getByLabelText("Address") as HTMLInputElement;
+
+test("the address shows a button for each folder on the way", async () => {
+  const user = start();
+  await user.dblClick(await screen.findByText("Docs"));
+  await screen.findByText("This folder is empty");
+
+  expect(crumbs()).toEqual(["C:", "Users", "me", "Docs"]);
+  expect(pathBar().hidden).toBe(false);
+});
+
+test("a folder clicked in the address opens, and the list has the keyboard", async () => {
+  const user = start();
+  await screen.findByText("notes.txt");
+
+  await user.click(within(pathBar()).getByRole("button", { name: "Users" }));
+
+  await waitFor(() => expect(address()).toBe("C:\\Users"));
+  expect(crumbs()).toEqual(["C:", "Users"]);
+  expect(document.activeElement).toBe(screen.getByLabelText("Files"));
+});
+
+test("a click beside the folders, F4 and Alt+D give the path as text, all of it selected", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  const whole = () => {
+    expect(document.activeElement).toBe(addressField());
+    expect(pathBar().hidden).toBe(true);
+    expect([addressField().selectionStart, addressField().selectionEnd]).toEqual([0, HOME.length]);
+  };
+
+  await user.keyboard("{F4}");
+  whole();
+
+  await user.click(screen.getByText("notes.txt"));
+  expect(pathBar().hidden).toBe(false);
+  await user.keyboard("{Alt>}d{/Alt}");
+  whole();
+
+  await user.click(screen.getByText("notes.txt"));
+  await user.click(pathBar());
+  whole();
+});
+
+test("Escape in the address puts the folders back and changes nothing", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F4}");
+  await user.keyboard("C:\\nowhere");
+
+  await user.keyboard("{Escape}");
+
+  expect(pathBar().hidden).toBe(false);
+  expect(crumbs()).toEqual(["C:", "Users", "me"]);
+  expect(address()).toBe(HOME);
+  expect(document.activeElement).toBe(screen.getByLabelText("Files"));
+  expect(calls.filter(([cmd]) => cmd === "list_dir")).toHaveLength(1);
+});
+
+test("an archive is one of the folders in the address", async () => {
+  const user = start();
+  await screen.findByText("notes.txt");
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), `${HOME}\\a.zip\\in{Enter}`);
+  await screen.findByText("c.txt");
+
+  expect(crumbs()).toEqual(["C:", "Users", "me", "a.zip", "in"]);
+
+  await user.click(within(pathBar()).getByRole("button", { name: "a.zip" }));
+
+  await waitFor(() => expect(address()).toBe(`${HOME}\\a.zip`));
+});
+
+test("Alt+F4 is the window's to close, not the address's", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+
+  // True: nothing took the key.
+  expect(fireEvent.keyDown(screen.getByLabelText("Files"), { key: "F4", altKey: true })).toBe(true);
+  expect(pathBar().hidden).toBe(false);
+  await user.keyboard("{F4}");
+  expect(pathBar().hidden).toBe(true);
+});
+
+test("the path as text is the open folder's, not what was typed and left", async () => {
+  const user = start();
+  await user.click(await screen.findByText("notes.txt"));
+  await user.keyboard("{F4}");
+  await user.keyboard("C:\\nowhere");
+  await user.click(screen.getByText("notes.txt"));
+
+  await user.keyboard("{F4}");
+
+  expect(address()).toBe(HOME);
+  expect([addressField().selectionStart, addressField().selectionEnd]).toEqual([0, HOME.length]);
+});
+
+test("a typed path that opens gives the list the keyboard; one that fails keeps it", async () => {
+  const user = start();
+  await screen.findByText("notes.txt");
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), "C:\\nope{Enter}");
+  await screen.findByRole("alert");
+
+  expect(document.activeElement).toBe(addressField());
+  expect(address()).toBe("C:\\nope");
+
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), `${HOME}\\Docs{Enter}`);
+  await screen.findByText("This folder is empty");
+
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Files")));
+  expect(pathBar().hidden).toBe(false);
+});
+
+disk["\\\\nas\\share"] = { path: "\\\\nas\\share", parent: null, entries: [dir("x", "\\\\nas\\share\\x")] };
+disk["\\\\nas\\share\\x"] = { path: "\\\\nas\\share\\x", parent: "\\\\nas\\share", entries: [] };
+
+test("a share is the first folder in the address, as a drive is", async () => {
+  const user = start();
+  await screen.findByText("notes.txt");
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), "\\\\nas\\share\\x{Enter}");
+  await screen.findByText("This folder is empty");
+
+  expect(crumbs()).toEqual(["\\\\nas\\share", "x"]);
+
+  await user.click(within(pathBar()).getByRole("button", { name: "\\\\nas\\share" }));
+  await waitFor(() => expect(address()).toBe("\\\\nas\\share"));
+
+  await user.click(within(pathBar()).getByRole("button", { name: "\\\\nas\\share" }));
+  await user.clear(screen.getByLabelText("Address"));
+  await user.type(screen.getByLabelText("Address"), "C:\\Users{Enter}");
+  await screen.findByText("me");
+  await user.click(within(pathBar()).getByRole("button", { name: "C:" }));
+  await waitFor(() => expect(address()).toBe("C:\\"));
+  expect(crumbs()).toEqual(["C:"]);
+});

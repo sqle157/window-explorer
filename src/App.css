@@ -241,8 +241,58 @@ main {
 }
 
 /* Room for some of the path; what then does not fit goes on a second line. */
-.bar form input {
+.bar .address {
+  flex: 1;
   min-width: 120px;
+  position: relative;
+  display: flex;
+}
+
+/* The path as a row of folders, over the field until it has the keyboard. */
+.bar .crumbs {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+  overflow: hidden;
+  cursor: text;
+}
+
+.bar .crumbs[hidden] {
+  display: none;
+}
+
+.bar .address input:not(:focus) {
+  color: transparent;
+}
+
+.bar .crumbs button {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+}
+
+/* The folder that is open is never the one cut short. */
+.bar .crumbs button[aria-current] {
+  flex: none;
+}
+
+.bar .crumbs button::before {
+  content: attr(data-name);
+}
+
+.bar .crumbs button:not(:last-child)::after {
+  content: "\E76C";
+  margin-left: 8px;
+  font: 9px "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  color: var(--muted);
 }
 
 /* The search field, with its sign inside it. */
