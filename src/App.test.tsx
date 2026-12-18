@@ -138,6 +138,8 @@ let online: string[];
 // Set to make `unpack` or `open_path` fail with this text.
 let unpackFails: string | null;
 let openFails: string | null;
+// What `places` answers: nothing, unless a test sets it; a string fails it.
+let places: unknown;
 
 // The test page has no modal dialogs: opening one gives it the keyboard, and
 // closing it gives the keyboard back, as the browser does.
@@ -202,8 +204,14 @@ beforeEach(() => {
   toColour = [];
   unpackFails = null;
   openFails = null;
+  places = undefined;
   mockIPC(
     async (cmd, args) => {
+    // Asked once at the start, by every test: not among `calls`.
+    if (cmd === "places") {
+      if (typeof places === "string") throw places;
+      return places;
+    }
     if (cmd === "watch") {
       watched.push((args as { path: string }).path);
       watchedPanes.push((args as { pane: number }).pane);
@@ -6300,4 +6308,98 @@ test("the status bar counts search results, and says when there are more", async
   await screen.findByText("many.txt");
 
   expect(statusBar()).toContain("1+ results");
+});
+
+const PLACES = [
+  { name: "Home", path: HOME, kind: "home" },
+  { name: "Documents", path: `${HOME}\\Docs`, kind: "folder" },
+  { name: "C:", path: "C:\\", kind: "drive" },
+];
+const sidebar = async () => within(await screen.findByRole("navigation", { name: "Places" }));
+
+test("the sidebar lists the places the core names", async () => {
+  places = PLACES;
+  start();
+
+  const names = (await sidebar()).getAllByRole("button").map((place) => place.title);
+
+  expect(names).toEqual([HOME, `${HOME}\\Docs`, "C:\\"]);
+  expect((await sidebar()).getByRole("button", { name: "Documents" })).toBeTruthy();
+});
+
+test("a place clicked opens in the tab in front, and the list has the keyboard", async () => {
+  places = PLACES;
+  const user = start();
+  await screen.findByText("notes.txt");
+
+  await user.click((await sidebar()).getByRole("button", { name: "C:" }));
+
+  expect(await screen.findByText("Users")).toBeTruthy();
+  expect(address()).toBe("C:\\");
+  expect(document.activeElement).toBe(screen.getByLabelText("Files"));
+});
+
+test("the place that is open is marked in the sidebar", async () => {
+  places = PLACES;
+  const user = start();
+  await screen.findByText("notes.txt");
+  const current = async () => (await sidebar()).getAllByRole("button").filter((place) => place.getAttribute("aria-current")).map((place) => place.title);
+
+  expect(await current()).toEqual([HOME]);
+
+  await user.click((await sidebar()).getByRole("button", { name: "C:" }));
+  await screen.findByText("Users");
+
+  expect(await current()).toEqual(["C:\\"]);
+});
+
+test("without an answer about places there is no sidebar, and the rest works", async () => {
+  places = "Access is denied.";
+  start();
+
+  expect(await screen.findByText("notes.txt")).toBeTruthy();
+  expect(screen.queryByRole("navigation")).toBeNull();
+});
+
+test("a tab opened after a place was clicked does not go to that place again", async () => {
+  places = PLACES;
+  const user = start();
+  await screen.findByText("notes.txt");
+  await user.click((await sidebar()).getByRole("button", { name: "C:" }));
+  await user.dblClick(await screen.findByText("Users"));
+  await screen.findByText("me");
+
+  await user.keyboard("{Control>}t{/Control}");
+
+  await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+  await waitFor(() => expect((front().getByLabelText("Address") as HTMLInputElement).value).toBe("C:\\Users"));
+  await new Promise((r) => setTimeout(r, 20));
+  expect((front().getByLabelText("Address") as HTMLInputElement).value).toBe("C:\\Users");
+});
+
+test("with two panes a place opens in the one that has the keyboard, and is marked for it", async () => {
+  places = PLACES;
+  const user = await twoPanes();
+
+  await user.click((await sidebar()).getByRole("button", { name: "C:" }));
+
+  await waitFor(() => expect(paneAddress("Right")).toBe("C:\\"));
+  expect(paneAddress("Left")).toBe(HOME);
+  expect((await sidebar()).getByRole("button", { name: "C:" }).getAttribute("aria-current")).toBe("true");
+  expect((await sidebar()).getByRole("button", { name: "Home" }).getAttribute("aria-current")).toBeNull();
+});
+
+test("a place opens in the tab in front only", async () => {
+  places = PLACES;
+  const user = start();
+  await screen.findByText("Docs");
+  await newTab(user);
+  await waitFor(() => expect(frontTab()).toBe(1));
+
+  await user.click((await sidebar()).getByRole("button", { name: "C:" }));
+  await waitFor(() => expect(frontAddress()).toBe("C:\\"));
+
+  await user.click(screen.getAllByRole("tab")[0]);
+  await waitFor(() => expect(frontTab()).toBe(0));
+  expect(frontAddress()).toBe(HOME);
 });

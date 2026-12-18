@@ -721,6 +721,51 @@ section[data-why]::after {
   background: var(--selected);
 }
 
+/* The sidebar: places to go to, on the window itself. */
+.places {
+  flex: none;
+  width: 184px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 6px;
+  overflow-y: auto;
+}
+
+.places button {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 34px;
+  padding: 0 12px;
+  overflow: hidden;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.places button[aria-current] {
+  background: var(--selected);
+}
+
+.places button[aria-current]::before {
+  content: "";
+  position: absolute;
+  inset: 25% auto 25% 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* A narrow window is for the files. */
+@media (max-width: 720px) {
+  .places {
+    display: none;
+  }
+}
+
 /* One pane, or two side by side in equal halves. */
 main > .pane {
   flex: 1;

@@ -8,6 +8,7 @@ pub mod finder;
 pub mod icons;
 pub mod indexer;
 pub mod listing;
+pub mod places;
 pub mod search;
 pub mod session;
 pub mod shell_menu;
@@ -326,6 +327,13 @@ async fn more_options(
     .map_err(|e| e.to_string())?
 }
 
+/// The places the sidebar offers: the home folder, the user's folders and the
+/// fixed drives.
+#[tauri::command]
+async fn places() -> Result<Vec<places::Place>, String> {
+    tauri::async_runtime::spawn_blocking(places::places).await.map_err(|e| e.to_string())
+}
+
 /// Calls off Windows' menu if it is still loading.
 #[tauri::command]
 fn no_more_options(turn: u64) {
@@ -617,7 +625,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            copy, delete, drag_out, drag_target, drop_here, find, hide_box, list_dir, more_options, new_folder, no_more_options, open_path, paste, read_text,
+            copy, delete, drag_out, drag_target, drop_here, find, hide_box, list_dir, more_options, new_folder, no_more_options, open_path, paste, places, read_text,
             rename, search, send, session_load, session_save, show_in_app, unpack, unwatch, watch
         ])
         .build(context)

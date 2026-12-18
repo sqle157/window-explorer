@@ -21,6 +21,11 @@ export type Entry = { name: string; path: string; isDir: boolean; size: number; 
 /// Whether entries Windows marks hidden are listed, and the switch:
 /// one choice for the window.
 const Hidden = createContext({ shown: false, toggle: () => {} });
+/// A place in the sidebar, as the core's `places` names it.
+type Place = { name: string; path: string; kind: "home" | "folder" | "drive" };
+/// The place last clicked there, for the tab in front of pane `pane` to open;
+/// `turn` tells one click from the next on the same place.
+const Asked = createContext<{ pane: number; path: string; turn: number } | null>(null);
 /// `packed`, of a listing or an entry: in an archive, which is read only.
 type Listing = { path: string; parent: string | null; packed?: boolean; entries: Entry[] };
 // Opened like folders. The core's `ENDINGS` says the same.
@@ -217,6 +222,9 @@ const GLYPH = {
   details: "\uEA37",
   grid: "\uF0E2",
   hidden: "\uE890",
+  home: "\uE80F",
+  folder: "\uE8B7",
+  drive: "\uEDA2",
 };
 
 /// What a button with only a sign on it is called: in the page, not seen.
@@ -715,6 +723,8 @@ function Tab({
 }) {
   const live = useRef(active);
   live.current = active;
+  const placed = useContext(Asked);
+  const met = useRef(placed?.turn);
   const hidden = useContext(Hidden);
   // As it is now, for a listing asked for after something awaited.
   const showHidden = useRef(hidden.shown);
@@ -1173,6 +1183,11 @@ function Tab({
         invoke("watch", { pane, path: open.path }).catch(() => {});
     });
   };
+  // A place clicked in the sidebar opens in the tab in front of its pane.
+  useEffect(() => {
+    // Not a click from before this tab was there.
+    if (placed && placed.turn !== met.current && placed.pane === pane && live.current) go(placed.path);
+  }, [placed?.turn]);
   // A tab that is closed stops the folder walk still running for it: no
   // later search from this tab would.
   useEffect(
@@ -2234,6 +2249,14 @@ function App() {
   const [active, setActive] = useState(0);
   // The folder in front in each pane.
   const [fronts, setFronts] = useState<(string | null)[]>([null, null]);
+  // The sidebar: none if the core does not say what is in it.
+  const [places, setPlaces] = useState<Place[]>([]);
+  useEffect(() => {
+    invoke<Place[]>("places")
+      .then((found) => setPlaces(Array.isArray(found) ? found : []))
+      .catch(() => {});
+  }, []);
+  const [asked, setAsked] = useState<{ pane: number; path: string; turn: number } | null>(null);
   const ids = useRef(0);
   const panes = useRef<HTMLElement>(null);
 
@@ -2329,6 +2352,26 @@ function App() {
       onFocus={activate}
       onMouseDown={activate}
     >
+      {places.length > 0 && (
+        <nav className="places" aria-label="Places">
+          {places.map((place) => (
+            <button
+              key={place.path}
+              type="button"
+              title={place.path}
+              aria-current={same(fronts[active] ?? "", place.path) || undefined}
+              onClick={() => {
+                setAsked((last) => ({ pane: active, path: place.path, turn: (last?.turn ?? 0) + 1 }));
+                focus(active);
+              }}
+            >
+              {glyph(GLYPH[place.kind] ?? GLYPH.folder)}
+              {place.name}
+            </button>
+          ))}
+        </nav>
+      )}
+      <Asked.Provider value={asked}>
       <Hidden.Provider value={hiding}>
       {(!ready ? [] : split ? [0, 1] : [0]).map((pane) => (
         <Pane
@@ -2359,6 +2402,7 @@ function App() {
         />
       ))}
       </Hidden.Provider>
+      </Asked.Provider>
       {/* Filled by the tab in front of the active pane. */}
       {previewing && <aside ref={setPreview} className="preview" aria-label="Preview" />}
     </main>
