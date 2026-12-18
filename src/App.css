@@ -15,10 +15,41 @@
   --field-line: #ffffff14;
   --bad: #442726;
   --accent: #60cdff;
+  /* A button that does nothing now; the line under a field; a field being
+     typed in; the edge of a window of its own; the scrollbar. */
+  --faint: #ffffff5c;
+  --field-edge: #ffffff8a;
+  --well: #1f1f1f;
+  --edge: #ffffff1f;
+  --scroll: #ffffff4d;
   --radius: 4px;
   color: var(--text);
   background: var(--chrome);
-  scrollbar-color: #ffffff4d transparent;
+  scrollbar-color: var(--scroll) transparent;
+}
+
+/* Windows 11, light: when Windows is set to light for apps. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --chrome: #f3f3f3;
+    --bar: #f9f9f9;
+    --card: #fff;
+    --text: #1b1b1b;
+    --muted: #5f5f5f;
+    --line: #e5e5e5;
+    --hover: #0000000a;
+    --selected: #00000012;
+    --field: #ffffffb3;
+    --field-line: #0000000f;
+    --bad: #fde7e9;
+    --accent: #005fb8;
+    --faint: #0000005c;
+    --field-edge: #00000072;
+    --well: #fff;
+    --edge: #0000001f;
+    --scroll: #00000073;
+  }
 }
 
 /* The accent chosen in Windows, where the webview knows it. */
@@ -45,7 +76,7 @@ button:enabled:hover {
 }
 
 button:disabled {
-  color: #ffffff5c;
+  color: var(--faint);
 }
 
 :is(button, input):focus-visible {
@@ -83,14 +114,14 @@ svg.glyph {
   box-sizing: border-box;
   padding: 0 10px;
   border: 1px solid var(--field-line);
-  border-bottom-color: #ffffff8a;
+  border-bottom-color: var(--field-edge);
   border-radius: var(--radius);
   background: var(--field);
   outline: none;
 }
 
 .bar input:focus {
-  background: #1f1f1f;
+  background: var(--well);
   border-bottom-color: var(--accent);
   box-shadow: inset 0 -1px var(--accent);
 }
@@ -488,7 +519,7 @@ section[data-why]::after {
   padding: 2px 6px;
   border: 1px solid var(--accent);
   border-radius: var(--radius);
-  background: #1f1f1f;
+  background: var(--well);
   outline: none;
 }
 
@@ -685,6 +716,9 @@ section[data-why]::after {
   padding: 12px;
   overflow: auto;
   border-radius: var(--radius);
+  /* Dark under either look: the colours of the code are made for it. */
+  color-scheme: dark;
+  color: #d4d4d4;
   background: #1f1f1f;
   font: 13px/18px "Cascadia Mono", Consolas, monospace;
   white-space: pre-wrap;
@@ -861,7 +895,7 @@ main > .pane {
   height: 100%;
   box-sizing: border-box;
   background: var(--bar);
-  border: 1px solid #ffffff1f;
+  border: 1px solid var(--edge);
 }
 
 .finder input {
